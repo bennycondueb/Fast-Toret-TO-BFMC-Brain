@@ -59,6 +59,21 @@ def test_lines_outside_scan_band_are_ignored():
     assert detectLane(frame) is None
 
 
+@pytest.mark.parametrize("floor, line", [(40, 70), (100, 160), (130, 170), (200, 240)])
+def test_lines_are_found_at_any_exposure(floor, line):
+    # on the real track the lines are only ~40 gray levels brighter than the floor
+    frame = np.full((HEIGHT, WIDTH, 3), floor, dtype=np.uint8)
+    for start in (96, 406):
+        frame[:, start:start + 10] = line
+    lane = detectLane(frame)
+    assert lane["left"] == pytest.approx(100.5, abs=0.5)
+    assert lane["right"] == pytest.approx(410.5, abs=0.5)
+
+
+def test_wide_bright_area_is_not_a_line():
+    assert detectLane(_frame(50, width=120)) is None
+
+
 def test_grayscale_frame_is_accepted():
     lane = detectLane(_frame(96, 406)[:, :, 0])
     assert lane["error"] == pytest.approx(0.0, abs=0.5)

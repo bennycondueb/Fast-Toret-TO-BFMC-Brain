@@ -1,8 +1,8 @@
 """Lane detection and steering control for lane keeping.
 
 Pure functions (no messaging) so they can be unit-tested. The approach follows
-donkeycar's LineFollower (autorope/donkeycar, MIT): threshold a horizontal band
-of the image, take a column histogram and drive the peak position with a PID.
+donkeycar's LineFollower (autorope/donkeycar, MIT): threshold the local contrast
+in a horizontal band of the image, take a column histogram and drive the peak position with a PID.
 Here it is extended to two lines: the lane centre is the midpoint between the
 left and right line, and it is steered to the image centre.
 """
@@ -12,11 +12,12 @@ import numpy as np
 
 DEFAULT_CONFIG = {
     # detection band on the 512x270 lores (serialCamera) frame
-    "SCAN_Y": 190,                 # first row of the band
+    "SCAN_Y": 180,                 # first row of the band (band must end above the car's bumper, row ~225)
     "SCAN_HEIGHT": 40,             # band height in rows
-    "WHITE_LOW": 200,              # grayscale threshold for lane markings
-    "MIN_LINE_PIXELS": 10,         # min mask pixels in a column to accept a line
-    "LANE_HALF_WIDTH_PX": 150,     # used when only one line is visible
+    "LINE_CONTRAST": 20,           # min gray levels a marking must be brighter than the floor beside it
+    "MAX_LINE_WIDTH_PX": 41,       # bright areas wider than this are not lines (odd)
+    "MIN_LINE_PIXELS": 6,          # min mask pixels in a column to accept a line
+    "LANE_HALF_WIDTH_PX": 100,     # half lane width in the band, used when only one line is visible
     # steering PID: error in pixels -> steer in deci-degrees
     "KP": 1.5,
     "KI": 0.0,
@@ -75,7 +76,11 @@ def detectLane(frame, cfg=DEFAULT_CONFIG):
     band = frame[y0:y1]
     gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY) if band.ndim == 3 else band
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
-    mask = cv2.inRange(gray, int(cfg["WHITE_LOW"]), 255)
+    # The top-hat keeps only bright stripes narrower than the kernel, measured
+    # against the floor next to them, so the result does not depend on exposure.
+    kernel = np.ones((1, int(cfg["MAX_LINE_WIDTH_PX"])), np.uint8)
+    contrast = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, kernel)
+    mask = cv2.inRange(contrast, int(cfg["LINE_CONTRAST"]), 255)
     hist = np.count_nonzero(mask, axis=0)
 
     mid = width // 2
