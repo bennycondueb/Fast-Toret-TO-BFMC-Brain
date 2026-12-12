@@ -33,6 +33,11 @@ class SystemMode(Enum):
     """Enum defining the system modes."""
     DEFAULT = {
         "mode": "default",
+        "lane_keeping": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -55,6 +60,11 @@ class SystemMode(Enum):
 
     AUTO = {
         "mode": "auto",
+        "lane_keeping": {
+            "thread": {
+                "enabled": True,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -77,6 +87,11 @@ class SystemMode(Enum):
 
     MANUAL = {
         "mode": "manual",
+        "lane_keeping": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -99,6 +114,11 @@ class SystemMode(Enum):
     
     LEGACY = {
         "mode": "legacy",
+        "lane_keeping": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": False,
@@ -121,6 +141,11 @@ class SystemMode(Enum):
 
     STOP = {
         "mode": "stop",
+        "lane_keeping": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": False,
