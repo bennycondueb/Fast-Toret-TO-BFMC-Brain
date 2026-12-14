@@ -34,6 +34,7 @@ import warnings
 import re
 import zipfile
 import os
+import shutil
 import base64
 from datetime import datetime
 from io import BytesIO
@@ -46,6 +47,20 @@ from src.utils.messages.messageHandlerSubscriber import messageHandlerSubscriber
 from src.utils.messages.messageHandlerSender import messageHandlerSender
 from src.statemachine.stateMachine import StateMachine
 from src.utils.logConfig import get_logger
+
+
+# Header generated for the Nucleo firmware (Embedded_Platform include/drivers/calibration_data.hpp).
+# Its layout must match the firmware's kCalibFormatVersion.
+CALIBRATION_HEADER_NAME = "calibration_data.hpp"
+# Spline coefficients are written multiplied by 2**SPLINE_SCALE_BITS (kScale in the header)
+SPLINE_SCALE_BITS = 20
+# Neutral pulse widths in µs (zero_default in the firmware drivers)
+SPEED_NEUTRAL_PWM = 1491
+STEER_NEUTRAL_PWM = 1500
+# Speed limits in mm/s (the firmware's CSpeedingMotor limits)
+SPEED_LIMITS = (-500, 500)
+# Steering limits written when steering is not calibrated (unused by the firmware then)
+STEER_UNCALIBRATED_LIMITS = (0, 0)
 
 
 class Calibration():
@@ -169,17 +184,20 @@ class Calibration():
             self.complete_calibration_process(socketId)
 
         elif action == 'save_calibration':
-            self.calculate_polynomial_coefficients("Speed")
-            self.calculate_polynomial_coefficients("Steer")
-
-            zip_data = self.create_source_zip()
+            try:
+                self.render_calibration_header()
+                zip_data = self.create_calibration_zip()
+            except Exception as e:
+                get_logger("Calibration").error(f"Could not generate the calibration files: {e}")
+                zip_data = None
 
             self.socketio.emit('Calibration', {
-                'action': 'calibration_saved', 
-                'success': True,
+                'action': 'calibration_saved',
+                'success': zip_data is not None,
                 'zipData': zip_data
             }, room=socketId)
-            get_logger("Calibration").info(f"Calibration files successfully generated and saved")
+            if zip_data is not None:
+                get_logger("Calibration").info("Calibration files successfully generated and saved")
 
         elif action == 'get_status':
             self.send_calibration_status(socketId)
@@ -779,150 +797,139 @@ class Calibration():
         return spline_data, err, filtered_points, synthetic_points
 
 
-    def generate_code_from_spline(self, spline_data, type):
-        """Generate C++ code from spline coefficients."""
-        variable_name = "speed" if type == "Speed" else "steering"
-        knots = spline_data['knots']
-        coeffs = spline_data['coefficients']
-        n_segments = spline_data['n_segments']
-        
-        # scale factor for integer arithmetic
-        scale = 2**20  # use a fixed scale for splines
-        
-        # generate knot points array
-        knots_str = ", ".join([str(int(k)) for k in knots])
-        
-        # generate coefficient arrays (scaled to integers)
-        # each segment has 4 coefficients: [a, b, c, d] for a*(x-xi)^3 + b*(x-xi)^2 + c*(x-xi) + d
-        coeff_arrays = []
-        for seg_idx in range(n_segments):
-            seg_coeffs = coeffs[seg_idx]
-            # scale coefficients to integers
-            scaled_coeffs = [int(round(c * scale)) for c in seg_coeffs]
-            coeff_str = f"{{{scaled_coeffs[0]}LL, {scaled_coeffs[1]}LL, {scaled_coeffs[2]}LL, {scaled_coeffs[3]}LL}}"
-            coeff_arrays.append(coeff_str)
-        # add proper indentation for each coefficient line (12 spaces: 8 base + 4 for array contents)
-        coeffs_str = ",\n            ".join(coeff_arrays)
-        
-        new_code = Template("""
-        // Cubic spline evaluation with $n_segments segments
-        static const int64_t knots[$n_knots] = {$knots_str};
-        static const int64_t coeffs[$n_segments][4] = { 
-            $coeffs_str
-        };
-        
-        // Find the correct segment
-        int segment = -1;
-        for (int i = 0; i < $n_segments; i++) {
-            if ($var_name >= knots[i] && $var_name <= knots[i + 1]) {
-                segment = i;
-                break;
-            }
-        }
-        
-        // Clamp to boundary segments if out of range
-        if (segment == -1) {
-            if ($var_name < knots[0]) segment = 0;
-            else segment = $n_segments - 1;
-        }
-        
-        // Evaluate cubic polynomial for this segment: a*(x-xi)^3 + b*(x-xi)^2 + c*(x-xi) + d
-        int64_t dx = $var_name - knots[segment];
-        int64_t dx2 = dx * dx;
-        int64_t dx3 = dx2 * dx;
-        
-        y = (coeffs[segment][0] * dx3 + coeffs[segment][1] * dx2 + 
-             coeffs[segment][2] * dx + coeffs[segment][3]) / ${scale}LL;
-        
-        /* Cubic spline interpolation with $n_segments segments
-         * Each segment is defined by: a*(x-xi)^3 + b*(x-xi)^2 + c*(x-xi) + d
-         * Coefficients are scaled by $scale for integer arithmetic
-         */""").substitute(
-            n_segments=n_segments,
-            n_knots=len(knots),
-            knots_str=knots_str,
-            coeffs_str=coeffs_str,
-            var_name=variable_name,
-            scale=scale
-        )
- 
-        return new_code
+    def spline_to_fixed_point(self, spline_data):
+        """Convert a fitted spline to the integer arrays of calibration_data.hpp.
 
+        Knots are rounded to integers and each segment's cubic is re-expanded
+        around its rounded knot, so the rounding does not shift the curve.
+        Coefficients are multiplied by 2**SPLINE_SCALE_BITS and rounded.
 
-    def write_calibration_to_file(self, new_code, type):
-        """Write the generated calibration code to the appropriate file."""
-        if type == "Speed":
-            filename = "runtime/calibration/templates/speedingmotor.cpp"
-        elif type == "Steer":
-            filename = "runtime/calibration/templates/steeringmotor.cpp"
-        
-        start_marker = "// POLYNOMIAL CODE START"
-        end_marker = "// POLYNOMIAL CODE END"
-
-        with open(filename, "r") as f:
-            content = f.read()
-
-        target_file = filename.split('/')[-1]
-
-        pattern = re.compile(
-            f"({start_marker})(.*?)({end_marker})",
-            re.DOTALL,
-        )
-        replacement = r"\1\n" + new_code + r"\n        \3"
-        new_content = re.sub(pattern, replacement, content)
-
-        new_content = new_content.replace("#define calibrated 0", "#define calibrated 1")
-
-        # override steering limits with calculated max angles
-        if type == "Steer":
-            offset_scaled = int(self.steering_offset * self.STEER_SCALING_FACTOR)
-            
-            if self.max_angle_right is not None:
-                sup_limit = int(self.max_angle_right * self.STEER_SCALING_FACTOR)
-                adjusted_sup_limit = sup_limit + offset_scaled
-                new_content = re.sub(
-                    r"#define calib_sup_limit \d+",
-                    f"#define calib_sup_limit {adjusted_sup_limit}",
-                    new_content
-                )
-                get_logger("Calibration").info(f"Set calib_sup_limit to {adjusted_sup_limit} (original: {sup_limit}, offset: {offset_scaled})")
-            
-            if self.max_angle_left is not None:
-                inf_limit = int(-self.max_angle_left * self.STEER_SCALING_FACTOR)
-                adjusted_inf_limit = inf_limit + offset_scaled
-                new_content = re.sub(
-                    r"#define calib_inf_limit -?\d+",
-                    f"#define calib_inf_limit {adjusted_inf_limit}",
-                    new_content
-                )
-                get_logger("Calibration").info(f"Set calib_inf_limit to {adjusted_inf_limit} (original: {inf_limit}, offset: {offset_scaled})")
-
-        output_dir = "calibration/source/drivers"
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
-
-        with open(f"{output_dir}/{target_file}", "w") as f:
-            f.write(new_content)
-
-
-    def calculate_polynomial_coefficients(self, type, use_scaling=True):
-        """Calculates spline coefficients based on distances and writes to file.
-        
-        Args:
-            type: Type of calibration ('Steer' or 'Speed')
-            use_scaling: If True and type is 'Steer', apply STEER_SCALING_FACTOR to steer values
-                        (default True for Nucleo deployment, set False for test runs)
+        Returns:
+            (knots, coeffs): n_segments + 1 ints, and n_segments rows of [a, b, c, d] ints
         """
-        points = self.collect_calibration_points(type, use_scaling=use_scaling)
+        scale = 1 << SPLINE_SCALE_BITS
+        knots = []
+        coeffs = []
+        for x_i, (a, b, c, d) in zip(spline_data['knots'], spline_data['coefficients']):
+            knot = int(round(x_i))
+            s = knot - x_i
+            # a*t^3 + b*t^2 + c*t + d with t = (x - knot) + s
+            shifted = (
+                a,
+                3 * a * s + b,
+                3 * a * s * s + 2 * b * s + c,
+                a * s ** 3 + b * s * s + c * s + d,
+            )
+            knots.append(knot)
+            coeffs.append([int(round(v * scale)) for v in shifted])
+        knots.append(int(round(spline_data['knots'][-1])))
+        return knots, coeffs
+
+
+    def _fits_in_int64(self, knots, coeffs):
+        """Whether evalCubicSpline (firmware) cannot overflow int64 on these arrays."""
+        for i, row in enumerate(coeffs):
+            length = knots[i + 1] - knots[i]
+            bound = sum(abs(c) * length ** p for c, p in zip(row, (3, 2, 1, 0)))
+            if bound + (1 << SPLINE_SCALE_BITS) >= 2**63:
+                return False
+        return True
+
+
+    def _fit_axis_fixed_point(self, type):
+        """Fit one axis ('Speed' or 'Steer'). Returns (knots, coeffs), or None if it cannot be calibrated."""
+        points = self.collect_calibration_points(type, use_scaling=True)
         if len(points) < 2:
-            return
+            return None
 
-        spline_data, err, _, _ = self.fit_cubic_spline(points, type)
+        spline_data = self.fit_cubic_spline(points, type)[0]
         if spline_data is None:
-            return
+            return None
 
-        new_code = self.generate_code_from_spline(spline_data, type)
-        self.write_calibration_to_file(new_code, type)
+        knots, coeffs = self.spline_to_fixed_point(spline_data)
+        if not self._fits_in_int64(knots, coeffs):
+            get_logger("Calibration").error(f"{type} spline would overflow int64 on the Nucleo")
+            return None
+        return knots, coeffs
+
+
+    def _steer_limits(self, knots):
+        """Steering limits in deci-degrees: max measured angles shifted by the steering offset.
+
+        A side without a measured max angle uses the end of the fitted range.
+        """
+        offset_scaled = int(self.steering_offset * self.STEER_SCALING_FACTOR)
+
+        if self.max_angle_left is not None:
+            inf_limit = int(-self.max_angle_left * self.STEER_SCALING_FACTOR) + offset_scaled
+        else:
+            inf_limit = knots[0]
+
+        if self.max_angle_right is not None:
+            sup_limit = int(self.max_angle_right * self.STEER_SCALING_FACTOR) + offset_scaled
+        else:
+            sup_limit = knots[-1]
+
+        get_logger("Calibration").info(f"Steering limits: {inf_limit}..{sup_limit} (offset: {offset_scaled})")
+        return inf_limit, sup_limit
+
+
+    def render_calibration_header(self):
+        """Fit both axes and write runtime/calibration/include/drivers/calibration_data.hpp.
+
+        An axis without enough data is written as not calibrated, so the
+        firmware keeps its built-in table for it. Returns the header path.
+        """
+        values = {
+            'generated_note': f"Generated on {datetime.now().astimezone().isoformat(timespec='seconds')}.",
+            'scale_bits': SPLINE_SCALE_BITS,
+        }
+
+        axes = (
+            ('speed', 'Speed', SPEED_NEUTRAL_PWM),
+            ('steer', 'Steer', STEER_NEUTRAL_PWM),
+        )
+        for prefix, type, neutral_pwm in axes:
+            fitted = self._fit_axis_fixed_point(type)
+            if fitted is None:
+                get_logger("Calibration").warning(f"{type} is not calibrated: not enough valid measurements")
+                # never evaluated by the firmware; neutral pulse width as a safe placeholder
+                knots, coeffs = [0, 1], [[0, 0, 0, neutral_pwm << SPLINE_SCALE_BITS]]
+            else:
+                knots, coeffs = fitted
+
+            if type == 'Speed':
+                inf_limit, sup_limit = SPEED_LIMITS
+            elif fitted is None:
+                inf_limit, sup_limit = STEER_UNCALIBRATED_LIMITS
+            else:
+                inf_limit, sup_limit = self._steer_limits(knots)
+
+            values.update({
+                f'{prefix}_calibrated': 'true' if fitted is not None else 'false',
+                f'{prefix}_inf_limit': inf_limit,
+                f'{prefix}_sup_limit': sup_limit,
+                f'{prefix}_segments': len(coeffs),
+                f'{prefix}_knots': ", ".join(f"{k}LL" for k in knots),
+                f'{prefix}_coeffs': ",\n            ".join(
+                    "{" + ", ".join(f"{c}LL" for c in row) + "}" for row in coeffs
+                ),
+            })
+
+        template_path = os.path.join(self._get_calibration_dir(), 'templates', CALIBRATION_HEADER_NAME)
+        with open(template_path, 'r', encoding='utf-8') as template_file:
+            content = Template(template_file.read()).substitute(values)
+
+        include_dir = self._get_calibration_include_dir()
+        if os.path.isdir(include_dir):
+            shutil.rmtree(include_dir)
+        header_dir = os.path.join(include_dir, 'drivers')
+        os.makedirs(header_dir)
+
+        header_path = os.path.join(header_dir, CALIBRATION_HEADER_NAME)
+        with open(header_path, 'w', encoding='utf-8') as header_file:
+            header_file.write(content)
+        return header_path
 
 
     def calculate_actual_steer_speed(self, y_back_right, x_back_right, x_front_right, dt):
@@ -1032,17 +1039,26 @@ class Calibration():
         self.zero_offset_spline_data_for_frontend = None
 
 
-    def _get_saved_measurements_dir(self):
-        measurements_dir = os.path.join(
+    def _get_calibration_dir(self):
+        """Absolute path of runtime/calibration."""
+        calibration_dir = os.path.join(
             os.path.dirname(__file__),
             '..',
             '..',
             '..',
             'runtime',
-            'calibration',
-            'measurements'
+            'calibration'
         )
-        return os.path.abspath(measurements_dir)
+        return os.path.abspath(calibration_dir)
+
+
+    def _get_calibration_include_dir(self):
+        """Folder that render_calibration_header fills and create_calibration_zip packs."""
+        return os.path.join(self._get_calibration_dir(), 'include')
+
+
+    def _get_saved_measurements_dir(self):
+        return os.path.join(self._get_calibration_dir(), 'measurements')
 
 
     def _normalize_measurement_id(self, name):
@@ -1271,36 +1287,19 @@ class Calibration():
         }
 
 
-    def create_source_zip(self):
-        """Create a zip file of the source folder and return as base64 string."""
-        try:
-            zip_buffer = BytesIO()
-            
-            source_path = os.path.join(
-                os.path.dirname(__file__),
-                '..',
-                '..',
-                '..',
-                'runtime',
-                'calibration',
-                'source'
-            )
-            source_path = os.path.abspath(source_path)
-            
-            with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
-                for root, dirs, files in os.walk(source_path):
-                    for file in files:
-                        file_path = os.path.join(root, file)
-                        arcname = os.path.relpath(file_path, os.path.dirname(source_path))
-                        zip_file.write(file_path, arcname)
-            
-            zip_buffer.seek(0)
-            zip_base64 = base64.b64encode(zip_buffer.getvalue()).decode('utf-8')
-            return zip_base64
-            
-        except Exception as e:
-            get_logger("Calibration").info(f"Error creating zip file: {str(e)}")
-            return None
+    def create_calibration_zip(self):
+        """Zip runtime/calibration/include (entries start with include/) and return it as a base64 string."""
+        include_dir = self._get_calibration_include_dir()
+        zip_buffer = BytesIO()
+
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
+            for root, dirs, files in os.walk(include_dir):
+                for file in files:
+                    file_path = os.path.join(root, file)
+                    arcname = os.path.relpath(file_path, os.path.dirname(include_dir))
+                    zip_file.write(file_path, arcname)
+
+        return base64.b64encode(zip_buffer.getvalue()).decode('utf-8')
 
     
     def _init_subscribers(self):

@@ -223,7 +223,7 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
     if (!this.testRunCompleted) incomplete.push('Test Run');
     
     if (incomplete.length === 0) {
-      return 'Save the new calibration settings.';
+      return 'Save the new calibration settings. Then copy the include folder of the downloaded zip into Embedded_Platform (replace), build and flash.';
     }
     
     let incompleteText: string;
@@ -816,7 +816,7 @@ export class CalibrationComponent implements OnInit, OnDestroy, OnChanges, After
       link.href = url;
       
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
-      link.download = `calibration-source-${timestamp}.zip`;
+      link.download = `calibration-data-${timestamp}.zip`;
       
       document.body.appendChild(link);
       link.click();
