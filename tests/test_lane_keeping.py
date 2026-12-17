@@ -3,7 +3,15 @@
 import numpy as np
 import pytest
 
-from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, detectLane, nextSpeed
+from src.algorithms.laneKeeping.laneDetector import (
+    CONFIG_RANGES,
+    DEFAULT_CONFIG,
+    PID,
+    detectLane,
+    drawLaneOverlay,
+    nextSpeed,
+    sanitizeConfig,
+)
 from src.statemachine.systemMode import SystemMode
 
 HEIGHT, WIDTH = 270, 512
@@ -115,3 +123,60 @@ def test_lane_keeping_enabled_only_in_auto():
         enabled = mode.value["lane_keeping"]["thread"]["enabled"]
         assert isinstance(enabled, bool)
         assert enabled == (mode is SystemMode.AUTO)
+
+
+# ---------------------------------- live tuning / debug overlay ----------------------------------
+def test_every_config_key_has_a_range():
+    assert set(CONFIG_RANGES) == set(DEFAULT_CONFIG)
+    for key, (low, high, _) in CONFIG_RANGES.items():
+        assert low <= DEFAULT_CONFIG[key] <= high, key
+
+
+def test_sanitize_config_casts_clamps_and_drops_unknown_keys():
+    cfg = sanitizeConfig({"SCAN_Y": "200.4", "KP": "2", "LINE_CONTRAST": 9999, "BOGUS": 1, "KD": "x"})
+    assert cfg["SCAN_Y"] == 200 and isinstance(cfg["SCAN_Y"], int)
+    assert cfg["KP"] == 2.0 and isinstance(cfg["KP"], float)
+    assert cfg["LINE_CONTRAST"] == CONFIG_RANGES["LINE_CONTRAST"][1]
+    assert cfg["KD"] == DEFAULT_CONFIG["KD"]  # invalid value ignored
+    assert "BOGUS" not in cfg
+    assert DEFAULT_CONFIG["SCAN_Y"] == 180  # defaults are not mutated
+
+
+def test_sanitize_config_keeps_kernel_odd_and_sign_unit():
+    cfg = sanitizeConfig({"MAX_LINE_WIDTH_PX": 30, "STEER_SIGN": -0.3})
+    assert cfg["MAX_LINE_WIDTH_PX"] % 2 == 1
+    assert cfg["STEER_SIGN"] == -1
+
+
+def test_sanitize_config_merges_onto_base():
+    base = sanitizeConfig({"KP": 3.0})
+    cfg = sanitizeConfig({"KI": 0.5}, base)
+    assert cfg["KP"] == 3.0 and cfg["KI"] == 0.5
+
+
+def test_debug_detection_returns_band_and_mask():
+    lane = detectLane(_frame(96, 406), debug=True)
+    assert lane["error"] == pytest.approx(0.0, abs=0.5)
+    assert lane["y0"] == DEFAULT_CONFIG["SCAN_Y"]
+    assert lane["y1"] == DEFAULT_CONFIG["SCAN_Y"] + DEFAULT_CONFIG["SCAN_HEIGHT"]
+    assert lane["mask"].shape == (DEFAULT_CONFIG["SCAN_HEIGHT"], WIDTH)
+    assert lane["mask"][:, 100].all()
+
+
+def test_debug_detection_without_lines_still_returns_band():
+    lane = detectLane(_frame(), debug=True)
+    assert lane["center"] is None and lane["error"] is None
+    assert lane["left"] is None and lane["right"] is None
+    assert "mask" in lane
+
+
+def test_overlay_draws_inside_the_band():
+    frame = _frame(96, 406)
+    lane = detectLane(frame, debug=True)
+    drawn = drawLaneOverlay(frame.copy(), lane)
+    assert drawn.shape == frame.shape
+    assert not np.array_equal(drawn[lane["y0"]:lane["y1"]], frame[lane["y0"]:lane["y1"]])
+    # no lane: the band is still drawn
+    empty = _frame()
+    assert not np.array_equal(drawLaneOverlay(empty.copy(), detectLane(empty, debug=True)), empty)
+
