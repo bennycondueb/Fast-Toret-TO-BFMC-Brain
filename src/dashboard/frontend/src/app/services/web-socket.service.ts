@@ -64,7 +64,9 @@ export class WebSocketService {
     'CalibPWMData',
     'CalibRunDone',
     'ImuAck',
-    'console_log'
+    'console_log',
+    'lane_debug_config',
+    'lane_debug_info'
   ]);
 
   constructor() {
@@ -214,6 +216,14 @@ export class WebSocketService {
 
   receiveNucleoAlive(): Observable<any> {
     return this.webSocket.fromEvent('AliveSignal');
+  }
+
+  receiveLaneDebugConfig(): Observable<any> {
+    return this.webSocket.fromEvent('lane_debug_config');
+  }
+
+  receiveLaneDebugInfo(): Observable<any> {
+    return this.webSocket.fromEvent('lane_debug_info');
   }
 
   receiveConsoleLog(): Observable<any> {

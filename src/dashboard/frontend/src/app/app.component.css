@@ -233,6 +233,32 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. */
   height: 24px;
 }
 
+.lane-debug-toggle {
+  position: absolute;
+  top: 10px;
+  left: 60px;
+  background: none;
+  border: none;
+  color: white;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  cursor: pointer;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+
+.lane-debug-toggle:hover {
+  transform: scale(1.1);
+}
+
+.lane-debug-toggle.active {
+  color: rgb(255, 210, 80);
+}
+
 /* Settings modal removed; handled by SettingsComponent */
 
 .modal {

@@ -248,6 +248,19 @@ export interface LocalFirmwareFilesResponse {
     error?: string;
 }
 
+export interface LaneDebugRange {
+    min: number;
+    max: number;
+    step: number;
+}
+
+export interface LaneDebugResponse {
+    enabled: boolean;
+    config: { [key: string]: number };
+    defaults: { [key: string]: number };
+    ranges: { [key: string]: LaneDebugRange };
+}
+
 @Injectable({
     providedIn: 'root'
 })
@@ -255,6 +268,11 @@ export class ApiService {
     private baseUrl = `http://${window.location.hostname}:5005`;
 
     constructor(private http: HttpClient) { }
+
+    // Lane detection debug
+    getLaneDebug(): Observable<LaneDebugResponse> {
+        return this.http.get<LaneDebugResponse>(`${this.baseUrl}/api/lane-debug`);
+    }
 
     // WiFi Management
     getWifiList(): Observable<WifiListResponse> {
