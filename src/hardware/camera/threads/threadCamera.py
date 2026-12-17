@@ -66,6 +66,24 @@ from src.utils.sharedFrameBuffer import (
     CAMERA_MAIN_SHM_NAME,
 )
 
+# Controls applied once at start-up so the image geometry stays constant, which
+# the VIO calibration (intrinsics + ground homography) depends on. Controls the
+# connected camera does not offer (e.g. autofocus on a Camera Module 2) are skipped.
+#   AfMode 0 = manual focus at LensPosition (dioptres = 1 / distance in m); tune it
+#   once for the mount and recalibrate the VIO intrinsics if it changes.
+#   FrameDurationLimits fixes the frame rate (33333 us = 30 fps).
+#   AeExposureMode 1 = "Short": auto exposure that prefers short exposures (less blur).
+GEOMETRY_CAMERA_CONTROLS = {
+    "AfMode": 0,
+    "LensPosition": 1.5,
+    "FrameDurationLimits": (33333, 33333),
+    "AeExposureMode": 1,
+}
+
+# A SensorTimestamp further than this from time.monotonic() is not trusted.
+MAX_CAPTURE_CLOCK_SKEW = 1.0
+
+
 class threadCamera(ThreadWithStop):
     """Thread which will handle camera functionalities.\n
     Args:
@@ -194,14 +212,43 @@ class threadCamera(ThreadWithStop):
                     self._publishStream("mainCamera", mainRequest, history=1)
 
             if wantsSerial:
-                serialRequest = self.camera.capture_array("lores")  # Will capture an array that can be used by OpenCV library
+                serialRequest, captureTs = self._captureLores()
                 serialRequest = cv2.cvtColor(serialRequest, cv2.COLOR_YUV2BGR_I420) # type: ignore
-                self._publishStream("serialCamera", serialRequest, history=1)
+                self._publishStream("serialCamera", serialRequest, history=1, captureTs=captureTs)
         except Exception:
             self.logger.exception("Camera capture failed")
 
+    # ============================ CAPTURE ================================================
+    def _captureLores(self):
+        """Captures a lores frame and returns (frame, captureTs). captureTs is the
+        sensor exposure time in time.monotonic() seconds, or None when the camera
+        does not provide a usable SensorTimestamp."""
+        if not hasattr(self.camera, "capture_request"):
+            return self.camera.capture_array("lores"), None
+        request = self.camera.capture_request()
+        try:
+            frame = request.make_array("lores")
+            metadata = request.get_metadata()
+        finally:
+            request.release()
+        return frame, self._sensorTimestampToMonotonic(metadata.get("SensorTimestamp"))
+
+    def _sensorTimestampToMonotonic(self, sensorTimestampNs):
+        """libcamera stamps frames in nanoseconds on the kernel's monotonic clock,
+        which on the Pi (no suspend) is the time.monotonic() clock. Values that
+        are far off are rejected once with a log, instead of silently skewing VIO."""
+        if sensorTimestampNs is None:
+            return None
+        captureTs = sensorTimestampNs / 1e9
+        if abs(time.monotonic() - captureTs) > MAX_CAPTURE_CLOCK_SKEW:
+            if not getattr(self, "_warnedClockSkew", False):
+                self._warnedClockSkew = True
+                self.logger.warning("SensorTimestamp is not on the monotonic clock; capture_ts disabled")
+            return None
+        return captureTs
+
     # ============================ STREAM PUBLISHING ======================================
-    def _publishStream(self, name, frame, history=1):
+    def _publishStream(self, name, frame, history=1, captureTs=None):
         """Writes the raw frame into the stream's shared memory segment and
         notifies subscribers through the gateway."""
         if self._blocker.is_set():
@@ -217,14 +264,16 @@ class threadCamera(ThreadWithStop):
                     stream["writer"] = SharedFrameWriter(name=stream["shm"], shape=frame.shape, history=history)
                 timestamp = time.time()
                 seq = stream["writer"].write(frame, timestamp)
-                stream["sender"].send(
-                    {
-                        "seq": seq,
-                        "timestamp": timestamp,
-                        "shm": stream["shm"],
-                        "shape": list(frame.shape),
-                    }
-                )
+                notification = {
+                    "seq": seq,
+                    "timestamp": timestamp,
+                    "shm": stream["shm"],
+                    "shape": list(frame.shape),
+                }
+                if captureTs is not None:
+                    # sensor exposure time, time.monotonic() clock (used by VIO)
+                    notification["capture_ts"] = captureTs
+                stream["sender"].send(notification)
         except Exception:
             self.logger.exception(f"Failed to publish the {name} stream")
 
@@ -301,10 +350,24 @@ class threadCamera(ThreadWithStop):
             )
             self.camera.configure(config) # type: ignore
             self.camera.start()
+            self._applyGeometryControls()
             get_logger("Camera Thread").info(f"Camera initialized successfully")
         except Exception as e:
             self.camera = None
             get_logger("Camera Thread").error(f"Failed to initialize camera: {e}")
+
+    def _applyGeometryControls(self):
+        """Applies GEOMETRY_CAMERA_CONTROLS, keeping only the controls the camera supports."""
+        supported = getattr(self.camera, "camera_controls", None)
+        controls = {
+            key: value
+            for key, value in GEOMETRY_CAMERA_CONTROLS.items()
+            if supported is None or key in supported
+        }
+        try:
+            self.camera.set_controls(controls)
+        except Exception as e:
+            self.logger.warning(f"Failed to apply camera geometry controls: {e}")
 
     # =============================== STOP ================================================
     def stop(self):

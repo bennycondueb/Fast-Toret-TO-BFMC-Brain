@@ -36,6 +36,7 @@ from src.templates.threadwithstop import ThreadWithStop
 from src.utils.messages.allMessages import (
     BatteryLvl,
     ImuData,
+    ImuSample,
     ImuAck,
     InstantConsumption,
     EnableButton,
@@ -93,6 +94,7 @@ class threadRead(ThreadWithStop):
         self.instantConsumptionSender = messageHandlerSender(self.queuesList, InstantConsumption)
         self.imuDataSender = messageHandlerSender(self.queuesList, ImuData)
         self.imuAckSender = messageHandlerSender(self.queuesList, ImuAck)
+        self.imuSampleSender = messageHandlerSender(self.queuesList, ImuSample)
         self.resourceMonitorSender = messageHandlerSender(self.queuesList, ResourceMonitor)
         self.currentSpeedSender = messageHandlerSender(self.queuesList, CurrentSpeed)
         self.currentSteerSender = messageHandlerSender(self.queuesList, CurrentSteer)
@@ -154,6 +156,18 @@ class threadRead(ThreadWithStop):
                 self._queueTimer.cancel()
                 self._queueTimer = None
 
+    def send_imu_sample(self, data, receivedAt):
+        """Publish the IMU reading as floats with its reception time (time.monotonic()),
+        for consumers that need timestamps (VIO). Malformed readings are dropped."""
+        if not self.imuSampleSender.hasSubscribers():
+            return
+        try:
+            sample = {key: float(val) for key, val in data.items()}
+        except (TypeError, ValueError):
+            return
+        sample["t"] = receivedAt
+        self.imuSampleSender.send(sample)
+
     def send_queue(self, buff):
         """This function select which type of message we receive from NUCLEO and send the data further."""
 
@@ -164,6 +178,7 @@ class threadRead(ThreadWithStop):
                 self.logger.info(buff)
 
             if action == "imu":
+                receivedAt = time.monotonic()
                 splittedValue = value.split(";")
                 if(len(buff)>20):
                     data = {
@@ -175,6 +190,7 @@ class threadRead(ThreadWithStop):
                         "accelz": splittedValue[5],
                     }
                     self.imuDataSender.send(str(data))
+                    self.send_imu_sample(data, receivedAt)
                 else:
                     self.imuAckSender.send(splittedValue[0])
 

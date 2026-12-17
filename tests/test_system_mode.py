@@ -58,3 +58,16 @@ def test_mode_names_are_unique():
     """Enum values are dicts (unhashable), so verify names don't collide."""
     names = [m.name for m in SystemMode]
     assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+def test_mode_has_vio_thread_flag(mode):
+    """threadVIO reads vio.thread.enabled on every StateChange."""
+    enabled = mode.value["vio"]["thread"]["enabled"]
+    assert isinstance(enabled, bool), f"{mode.name}.vio.thread.enabled is {type(enabled)}"
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+def test_vio_never_runs_without_the_camera(mode):
+    if mode.value["vio"]["thread"]["enabled"]:
+        assert mode.value["camera"]["process"]["enabled"], f"{mode.name} enables VIO with the camera off"

@@ -180,6 +180,13 @@ class RequestSteerLimits(Enum):
     msgID = 20
     msgType = "bool"
 
+class VioReset(Enum):
+    # {} resets the VIO pose to the origin, {"x", "y", "yaw"} (m, m, rad) to that pose
+    Queue = "General"
+    Owner = "Dashboard"
+    msgID = 21
+    msgType = "dict"
+
 
 ################################# From Nucleo ##################################
 class BatteryLvl(Enum):
@@ -254,6 +261,21 @@ class SteeringLimits(Enum):
     msgID = 12
     msgType = "dict"
 
+class ImuSample(Enum):
+    # Same data as ImuData, as floats, plus "t": time.monotonic() at reception
+    Queue = "General"
+    Owner = "threadRead"
+    msgID = 13
+    msgType = "dict"
+
+
+################################# From VIO ##################################
+class VioPose(Enum):
+    # {"x", "y", "yaw", "v", "omega", "cov_diag", "t", "status"} - planar pose (m, rad)
+    Queue = "General"
+    Owner = "threadVIO"
+    msgID = 1
+    msgType = "dict"
 
 ################################# From Locsys ##################################
 class Location(Enum):

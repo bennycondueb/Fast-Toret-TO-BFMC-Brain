@@ -35,7 +35,7 @@ def reader(monkeypatch):
     tr = threadRead(process=MagicMock(), queueList=_Queues(), debugger=False)
     # Swap the senders we assert on for mocks.
     for name in ("currentSpeedSender", "currentSteerSender", "batteryLvlSender",
-                 "instantConsumptionSender", "imuDataSender", "imuAckSender",
+                 "instantConsumptionSender", "imuDataSender", "imuAckSender", "imuSampleSender",
                  "calibRunDoneSender", "calibPWMDataSender", "steeringLimitsSender",
                  "aliveSignalSender", "warningSender"):
         setattr(tr, name, MagicMock())
@@ -158,4 +158,31 @@ def test_enable_timer_is_daemon_and_cancelled_on_stop(monkeypatch):
     reader.stop()
 
     assert timers[0].cancelled
-    assert reader._queueTimer is None
+    assert reader._queueTimer is None
+
+
+def test_imu_full_payload_emits_timestamped_float_sample(reader, monkeypatch):
+    monkeypatch.setattr(threadRead_mod.time, "monotonic", lambda: 42.5)
+    reader.send_queue("@imu:1.0;2.0;-3.5;4.0;5.0;6.0;;")
+    reader.imuSampleSender.send.assert_called_once_with({
+        "roll": 1.0, "pitch": 2.0, "yaw": -3.5,
+        "accelx": 4.0, "accely": 5.0, "accelz": 6.0,
+        "t": 42.5,
+    })
+
+
+def test_imu_sample_skipped_without_subscribers(reader):
+    reader.imuSampleSender.hasSubscribers.return_value = False
+    reader.send_queue("@imu:1.0;2.0;3.0;4.0;5.0;6.0")
+    reader.imuSampleSender.send.assert_not_called()
+    reader.imuDataSender.send.assert_called_once()
+
+
+def test_imu_malformed_payload_emits_no_sample(reader):
+    reader.send_queue("@imu:1.0;abc;3.0;4.0;5.0;6.0")
+    reader.imuSampleSender.send.assert_not_called()
+
+
+def test_imu_ack_emits_no_sample(reader):
+    reader.send_queue("@imu:1")
+    reader.imuSampleSender.send.assert_not_called()

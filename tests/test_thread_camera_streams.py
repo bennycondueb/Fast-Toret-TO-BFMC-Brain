@@ -71,6 +71,30 @@ def test_demanded_serial_stream_is_published(camera):
     assert cam._streams["mainCamera"]["writer"] is None
 
 
+def test_serial_stream_carries_sensor_capture_timestamp(camera):
+    cam, queues = camera
+    set_demand(cam.serialCameraSender, 1)
+    before = thread_camera_module.time.monotonic()
+    cam.thread_work()
+    after = thread_camera_module.time.monotonic()
+
+    notification = get_notification(queues, msg_id=2)["msgValue"]
+    assert before <= notification["capture_ts"] <= after
+
+
+def test_off_clock_sensor_timestamp_is_dropped(camera):
+    cam, _ = camera
+    assert cam._sensorTimestampToMonotonic(None) is None
+    assert cam._sensorTimestampToMonotonic(0) is None
+
+
+def test_geometry_controls_are_applied_at_start(camera):
+    cam, _ = camera
+    controls = cam.camera.controls
+    for key, value in thread_camera_module.GEOMETRY_CAMERA_CONTROLS.items():
+        assert controls[key] == value
+
+
 def test_demanded_main_stream_is_published(camera):
     cam, queues = camera
     set_demand(cam.mainCameraSender, 1)
@@ -142,4 +166,4 @@ def test_stop_waits_for_active_capture_before_stopping_camera(camera):
     cam.join(2)
 
     assert not cam.is_alive()
-    assert blocking_camera.stop_called
+    assert blocking_camera.stop_called

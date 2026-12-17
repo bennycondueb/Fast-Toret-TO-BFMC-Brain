@@ -6,6 +6,28 @@ import cv2
 import numpy as np
 
 
+class _SimCompletedRequest:
+    """Stand-in for picamera2's CompletedRequest."""
+
+    def __init__(self, arrays, metadata):
+        self._arrays = arrays
+        self._metadata = metadata
+        self.released = False
+
+    def make_array(self, name):
+        if self.released:
+            raise RuntimeError("Request was already released")
+        if name not in self._arrays:
+            raise KeyError(f"Unknown camera stream: {name}")
+        return self._arrays[name]
+
+    def get_metadata(self):
+        return dict(self._metadata)
+
+    def release(self):
+        self.released = True
+
+
 class Picamera2:
     """Small, deterministic stand-in with the application's Picamera2 API."""
 
@@ -52,6 +74,14 @@ class Picamera2:
 
         self._update_frame_index()
         return self._frames[name][self._frame_index].copy()
+
+    def capture_request(self):
+        """Return a request holding every stream's current frame and metadata."""
+        if not self._started:
+            raise RuntimeError("Camera must be started before capturing frames")
+        self._update_frame_index()
+        arrays = {name: frames[self._frame_index].copy() for name, frames in self._frames.items()}
+        return _SimCompletedRequest(arrays, {"SensorTimestamp": time.monotonic_ns()})
 
     def set_controls(self, controls):
         self._controls.update(controls)

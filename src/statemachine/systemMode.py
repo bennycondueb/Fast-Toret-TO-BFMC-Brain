@@ -33,6 +33,11 @@ class SystemMode(Enum):
     """Enum defining the system modes."""
     DEFAULT = {
         "mode": "default",
+        "vio": {
+            "thread": {
+                "enabled": True,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -55,6 +60,11 @@ class SystemMode(Enum):
 
     AUTO = {
         "mode": "auto",
+        "vio": {
+            "thread": {
+                "enabled": True,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -77,6 +87,11 @@ class SystemMode(Enum):
 
     MANUAL = {
         "mode": "manual",
+        "vio": {
+            "thread": {
+                "enabled": True,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": True,
@@ -99,6 +114,11 @@ class SystemMode(Enum):
     
     LEGACY = {
         "mode": "legacy",
+        "vio": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": False,
@@ -121,6 +141,11 @@ class SystemMode(Enum):
 
     STOP = {
         "mode": "stop",
+        "vio": {
+            "thread": {
+                "enabled": False,
+            }
+        },
         "camera": {
             "process": {
                 "enabled": False,

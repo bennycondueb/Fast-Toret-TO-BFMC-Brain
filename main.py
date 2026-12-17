@@ -68,6 +68,7 @@ from src.statemachine.systemMode import SystemMode
 from src.utils.logConfig import get_logger
 
 # ------ New component imports starts here ------#
+from src.algorithms.vio.processVIO import processVIO
 
 
 # ------ New component imports ends here ------#
@@ -176,6 +177,10 @@ if __name__ == "__main__":
     allEvents.extend([camera_ready, traffic_com_ready, serial_handler_ready, dashboard_ready])
 
     # ------ New component initialize starts here ------#
+    vio_ready = Event()
+    processVIO = processVIO(queueList, vio_ready, debugging=False)
+    allProcesses.append(processVIO)
+    allEvents.append(vio_ready)
 
     # ------ New component initialize ends here ------#
 
