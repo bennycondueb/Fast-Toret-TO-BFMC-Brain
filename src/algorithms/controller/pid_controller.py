@@ -1,4 +1,4 @@
-from utils.math_utils import _clamp
+from src.utils.math_utils import _clamp
 
 TIMESTEP = 1e-2
 

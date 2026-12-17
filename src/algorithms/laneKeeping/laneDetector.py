@@ -6,7 +6,7 @@ in a horizontal band of the image, take a column histogram and drive the peak po
 Here it is extended to two lines: the lane centre is the midpoint between the
 left and right line, and it is steered to the image centre.
 """
-from utils.math_utils import _clamp
+from src.utils.math_utils import _clamp
 
 import cv2
 import numpy as np
