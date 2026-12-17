@@ -39,11 +39,12 @@ import { CommonModule } from '@angular/common'
 import * as CryptoJS from 'crypto-js';
 import { ClusterService } from './cluster/cluster.service';
 import { ConsoleComponent } from './console/console.component';
+import { LaneDebugComponent } from './lane-debug/lane-debug.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, ClusterComponent, TableComponent, StateSwitchComponent, SettingsComponent, ConsoleComponent, FormsModule],
+  imports: [CommonModule, ClusterComponent, TableComponent, StateSwitchComponent, SettingsComponent, ConsoleComponent, LaneDebugComponent, FormsModule],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css'
 })
@@ -332,5 +333,15 @@ export class AppComponent implements OnDestroy {
 
   toggleConsole() {
     this.showConsoleModal = !this.showConsoleModal;
+  }
+
+  showLaneDebug: boolean = false;
+
+  toggleLaneDebug() {
+    this.showLaneDebug = !this.showLaneDebug;
+  }
+
+  closeLaneDebug() {
+    this.showLaneDebug = false;
   }
 }
