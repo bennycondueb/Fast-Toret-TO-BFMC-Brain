@@ -60,6 +60,13 @@ from src.dashboard.components.firmware import FirmwareManager
 import src.utils.messages.allMessages as allMessages
 from src.utils.logConfig import get_logger
 from src.utils.sharedFrameBuffer import NotifiedFrameReader
+from src.algorithms.laneKeeping.laneDetector import (
+    CONFIG_RANGES,
+    DEFAULT_CONFIG as LANE_DEFAULT_CONFIG,
+    detectLane,
+    drawLaneOverlay,
+    sanitizeConfig,
+)
 
 
 class processDashboard(WorkerProcess):
@@ -110,6 +117,10 @@ class processDashboard(WorkerProcess):
         # serial connection state
         self.serialConnected = False
 
+        # lane detection debug (overlay + live tuning, never persisted)
+        self.laneDebugEnabled = False
+        self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
+
         # configuration
         self.table_state_file = self._get_table_state_path()
 
@@ -159,6 +170,16 @@ class processDashboard(WorkerProcess):
     def _setup_rest_routes(self):
         """Setup REST API routes for request/response operations."""
         from flask import request as flask_request
+
+        # Lane detection debug
+        @self.app.route('/api/lane-debug', methods=['GET'])
+        def api_get_lane_debug():
+            return jsonify({
+                "enabled": self.laneDebugEnabled,
+                "config": self.laneDebugCfg,
+                "defaults": LANE_DEFAULT_CONFIG,
+                "ranges": {key: {"min": r[0], "max": r[1], "step": r[2]} for key, r in CONFIG_RANGES.items()},
+            })
 
         # WiFi Management
         @self.app.route('/api/wifi', methods=['GET'])
@@ -508,6 +529,10 @@ class processDashboard(WorkerProcess):
                 self.handle_calibration(dataDict, socketId)
             elif dataName == "GetCurrentSerialConnectionState":
                 self.handle_get_current_serial_connection_state(socketId)
+            elif dataName == "LaneDebug":
+                self.handle_lane_debug(dataDict)
+            elif dataName == "LaneDetectorConfig":
+                self.handle_lane_detector_config(dataDict, socketId)
             else:
                 self.send_message_to_brain(dataName, dataDict)
 
@@ -522,6 +547,28 @@ class processDashboard(WorkerProcess):
         self.heartbeat_retries = 0
         self.heartbeat_last_sent = time.time()
         self.heartbeat_received = True
+
+
+    def handle_lane_debug(self, dataDict):
+        """Turn the lane detection overlay on the camera stream on/off."""
+        value = dataDict.get("Value")
+        enabled = value.get("enabled") if isinstance(value, dict) else value
+        self.laneDebugEnabled = bool(enabled)
+        self.logger.info(f"Lane debug {'enabled' if self.laneDebugEnabled else 'disabled'}")
+
+
+    def handle_lane_detector_config(self, dataDict, socketId):
+        """Update the lane detector config live (dashboard overlay + lane keeping thread).
+
+        Value is a partial config dict, or {"reset": true} to restore the defaults.
+        """
+        value = dataDict.get("Value")
+        if isinstance(value, dict) and value.get("reset"):
+            self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
+        else:
+            self.laneDebugCfg = sanitizeConfig(value, self.laneDebugCfg)
+        self.send_message_to_brain("LaneDetectorConfig", {"Value": dict(self.laneDebugCfg)})
+        self.socketio.emit('lane_debug_config', {'value': self.laneDebugCfg}, room=socketId)
 
 
     def handle_driving_mode(self, dataDict):
@@ -678,11 +725,28 @@ class processDashboard(WorkerProcess):
                 return  # no new frame since the last emit
             frame, _, _ = result
 
+            if self.laneDebugEnabled:
+                frame = self._drawLaneDebug(frame)
+
             _, encoded = cv2.imencode(".jpg", frame)
             data = base64.b64encode(encoded).decode("utf-8")
             self.socketio.emit("serialCamera", {"value": data})
         except Exception:
             self.logger.exception("Failed to emit the camera frame")
+
+
+    def _drawLaneDebug(self, frame):
+        """Run lane detection with the debug config and draw it on a copy of the frame."""
+        try:
+            lane = detectLane(frame, self.laneDebugCfg, debug=True)
+            frame = drawLaneOverlay(frame.copy(), lane)
+            self.socketio.emit("lane_debug_info", {"value": {
+                key: None if lane[key] is None else round(float(lane[key]), 1)
+                for key in ("error", "left", "right", "center")
+            }})
+        except Exception:
+            self.logger.exception("Failed to draw the lane debug overlay")
+        return frame
 
 
     def send_hardware_data_to_frontend(self):
