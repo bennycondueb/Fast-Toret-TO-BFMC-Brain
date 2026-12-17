@@ -180,6 +180,12 @@ class RequestSteerLimits(Enum):
     msgID = 20
     msgType = "bool"
 
+class LaneDetectorConfig(Enum):
+    Queue = "General"
+    Owner = "Dashboard"  # full laneDetector config dict, tuned live from the lane debug panel (not persisted)
+    msgID = 21
+    msgType = "dict"
+
 
 ################################# From Nucleo ##################################
 class BatteryLvl(Enum):

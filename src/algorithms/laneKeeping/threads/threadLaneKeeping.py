@@ -5,13 +5,18 @@ from src.utils.messages.allMessages import (
     SteerMotor,
     SpeedMotor,
     LaneKeeping,
+    LaneDetectorConfig,
 )
 from src.utils.messages.messageHandlerSubscriber import messageHandlerSubscriber
 from src.utils.messages.messageHandlerSender import messageHandlerSender
 from src.utils.sharedFrameBuffer import NotifiedFrameReader
 from src.statemachine.systemMode import SystemMode
 from src.utils.logConfig import get_logger
-from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, detectLane, nextSpeed
+from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, detectLane, nextSpeed, sanitizeConfig
+
+
+def _clampSpeed(speed, cfg):
+    return max(cfg["SPEED_MIN"], min(cfg["BASE_SPEED"], speed))
 
 
 class threadLaneKeeping(ThreadWithStop):
@@ -52,6 +57,7 @@ class threadLaneKeeping(ThreadWithStop):
     def _init_subscribers(self):
         self.cameraSubscriber = messageHandlerSubscriber(self.queuesList, serialCamera, "lastOnly", True)
         self.stateChangeSubscriber = messageHandlerSubscriber(self.queuesList, StateChange, "lastOnly", True)
+        self.configSubscriber = messageHandlerSubscriber(self.queuesList, LaneDetectorConfig, "lastOnly", True)
 
     def _init_senders(self):
         self.steerSender = messageHandlerSender(self.queuesList, SteerMotor)
@@ -105,7 +111,23 @@ class threadLaneKeeping(ThreadWithStop):
         finally:
             self.frameReader.close()
 
+    def _applyConfigUpdate(self):
+        """Apply a live config from the dashboard's lane debug panel (not persisted)."""
+        update = self.configSubscriber.receive()
+        if update is None:
+            return
+        self.cfg = sanitizeConfig(update, self.cfg)
+        self.pid.kp = self.cfg["KP"]
+        self.pid.ki = self.cfg["KI"]
+        self.pid.kd = self.cfg["KD"]
+        self.pid.outMin = -self.cfg["STEER_LIMIT"]
+        self.pid.outMax = self.cfg["STEER_LIMIT"]
+        self.pid.reset()
+        self.speed = _clampSpeed(self.speed, self.cfg)
+        self.logger.info(f"Lane keeping config updated: {self.cfg}", extra={"file_only": True})
+
     def thread_work(self):
+        self._applyConfigUpdate()
         # always drain the notifications, so the gateway's pipe never fills up
         notification = self.cameraSubscriber.receive()
         if not self.active or notification is None:

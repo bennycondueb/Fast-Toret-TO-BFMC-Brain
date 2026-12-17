@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from multiprocessing import Queue
+
 from src.algorithms.laneKeeping.laneDetector import (
     CONFIG_RANGES,
     DEFAULT_CONFIG,
@@ -12,6 +14,7 @@ from src.algorithms.laneKeeping.laneDetector import (
     nextSpeed,
     sanitizeConfig,
 )
+from src.algorithms.laneKeeping.threads.threadLaneKeeping import threadLaneKeeping
 from src.statemachine.systemMode import SystemMode
 
 HEIGHT, WIDTH = 270, 512
@@ -180,3 +183,24 @@ def test_overlay_draws_inside_the_band():
     empty = _frame()
     assert not np.array_equal(drawLaneOverlay(empty.copy(), detectLane(empty, debug=True)), empty)
 
+
+class _FakeSubscriber:
+    def __init__(self, value):
+        self.value = value
+
+    def receive(self):
+        value, self.value = self.value, None
+        return value
+
+
+def test_thread_applies_live_config_to_cfg_and_pid():
+    queues = {name: Queue() for name in ("Critical", "Warning", "General", "Config")}
+    thread = threadLaneKeeping(queues)
+    try:
+        thread.configSubscriber = _FakeSubscriber(dict(DEFAULT_CONFIG, KP=2.5, KD=0.2, STEER_LIMIT=100))
+        thread.thread_work()
+        assert thread.cfg["KP"] == 2.5
+        assert thread.pid.kp == 2.5 and thread.pid.kd == 0.2
+        assert (thread.pid.outMin, thread.pid.outMax) == (-100, 100)
+    finally:
+        thread.frameReader.close()
