@@ -23,35 +23,35 @@ import numpy as np
 
 DEFAULT_CONFIG = {
     # detection band on the 512x270 lores (serialCamera) frame
-    "SCAN_Y": 180,                 # first row of the band (band must end above the car's bumper, row ~225)
-    "SCAN_HEIGHT": 40,             # band height in rows
-    "LINE_CONTRAST": 20,           # min gray levels a marking must be brighter than the floor beside it
+    "SCAN_Y": 190,                 # first row of the band (band must end above the car's bumper, row ~225)
+    "SCAN_HEIGHT": 65,             # band height in rows
+    "LINE_CONTRAST": 25,           # min gray levels a marking must be brighter than the floor beside it
     "MAX_LINE_WIDTH_PX": 41,       # bright areas wider than this are not lines (odd)
-    "MIN_LINE_PIXELS": 6,          # min mask pixels of a stroke in one slice
-    "LANE_HALF_WIDTH_PX": 100,     # half lane width at row LANE_WIDTH_REF_Y (pair check, single-line fallback)
-    "LANE_WIDTH_REF_Y": 200,       # row where LANE_HALF_WIDTH_PX is measured
-    "HORIZON_Y": 75,               # row where the lane lines meet: the lane width scales with (y - HORIZON_Y)
+    "MIN_LINE_PIXELS": 12,          # min mask pixels of a stroke in one slice
+    "LANE_HALF_WIDTH_PX": 80,     # half lane width at row LANE_WIDTH_REF_Y (pair check, single-line fallback)
+    "LANE_WIDTH_REF_Y": 220,       # row where LANE_HALF_WIDTH_PX is measured
+    "HORIZON_Y": 125,               # row where the lane lines meet: the lane width scales with (y - HORIZON_Y)
     # lane regularity: only line-shaped, lane-width-apart, temporally stable strokes count
-    "NUM_SLICES": 5,               # horizontal slices the band is cut into
-    "MIN_LINE_WIDTH_PX": 2,        # strokes narrower than this are noise
+    "NUM_SLICES": 10,               # horizontal slices the band is cut into
+    "MIN_LINE_WIDTH_PX": 4,        # strokes narrower than this are noise
     "MAX_STEP_PX": 12,             # max x offset from the predicted position in the next slice
     "MIN_LINE_CONFIDENCE": 0.5,    # min (share of slices covered) x (fit quality) for a lane line
     "FIT_DEGREE": 2,               # 1: straight lines only, 2: straight or turning
     "FIT_TOLERANCE_PX": 4.0,       # max RMS distance of a line's points from its fit
     "MAX_BEND_PX": 30,             # max curvature: deviation from the chord over the band height
     "LANE_WIDTH_TOL_PX": 60,       # max error of the pair's width vs 2 * LANE_HALF_WIDTH_PX
-    "MAX_JUMP_PX": 40,             # max distance of a line from its remembered position (0: off)
-    "MEMORY_FRAMES": 5,            # frames of position memory per line (0: stateless)
+    "MAX_JUMP_PX": 30,             # max distance of a line from its remembered position (0: off)
+    "MEMORY_FRAMES": 0,            # frames of position memory per line (0: stateless)
     # steering PID: error in pixels -> steer in deci-degrees
-    "KP": 1.5,
-    "KI": 0.0,
-    "KD": 0.05,
+    "KP": 3.0,
+    "KI": 0.1,
+    "KD": 0.30,
     "STEER_LIMIT": 250,            # deci-degrees (+-25 deg)
     "STEER_SIGN": 1,               # flip to -1 if the car steers away from the centre
     # speed ramp in mm/s (donkeycar-style throttle stepping)
-    "BASE_SPEED": 150,
-    "SPEED_MIN": 100,
-    "SPEED_STEP": 10,
+    "BASE_SPEED": 400,
+    "SPEED_MIN": 200,
+    "SPEED_STEP": 50,
     "RECOVERY_SPEED": 100,         # speed cap while only one line is seen (car likely outside the lane)
     "ERROR_SLOW_THRESHOLD_PX": 40,
     # safety
