@@ -63,7 +63,7 @@ from src.utils.sharedFrameBuffer import NotifiedFrameReader
 from src.algorithms.laneKeeping.laneDetector import (
     CONFIG_RANGES,
     DEFAULT_CONFIG as LANE_DEFAULT_CONFIG,
-    detectLane,
+    LaneTracker,
     drawLaneOverlay,
     sanitizeConfig,
 )
@@ -120,6 +120,7 @@ class processDashboard(WorkerProcess):
         # lane detection debug (overlay + live tuning, never persisted)
         self.laneDebugEnabled = False
         self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
+        self.laneDebugTracker = LaneTracker(self.laneDebugCfg)
 
         # configuration
         self.table_state_file = self._get_table_state_path()
@@ -553,7 +554,10 @@ class processDashboard(WorkerProcess):
         """Turn the lane detection overlay on the camera stream on/off."""
         value = dataDict.get("Value")
         enabled = value.get("enabled") if isinstance(value, dict) else value
-        self.laneDebugEnabled = bool(enabled)
+        enabled = bool(enabled)
+        if enabled and not self.laneDebugEnabled:
+            self.laneDebugTracker.reset()  # do not reuse lines remembered before the pause
+        self.laneDebugEnabled = enabled
         self.logger.info(f"Lane debug {'enabled' if self.laneDebugEnabled else 'disabled'}")
 
 
@@ -567,6 +571,7 @@ class processDashboard(WorkerProcess):
             self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
         else:
             self.laneDebugCfg = sanitizeConfig(value, self.laneDebugCfg)
+        self.laneDebugTracker.setConfig(self.laneDebugCfg)
         self.send_message_to_brain("LaneDetectorConfig", {"Value": dict(self.laneDebugCfg)})
         self.socketio.emit('lane_debug_config', {'value': self.laneDebugCfg}, room=socketId)
 
@@ -738,7 +743,7 @@ class processDashboard(WorkerProcess):
     def _drawLaneDebug(self, frame):
         """Run lane detection with the debug config and draw it on a copy of the frame."""
         try:
-            lane = detectLane(frame, self.laneDebugCfg, debug=True)
+            lane = self.laneDebugTracker.update(frame, debug=True)
             frame = drawLaneOverlay(frame.copy(), lane)
             self.socketio.emit("lane_debug_info", {"value": {
                 key: None if lane[key] is None else round(float(lane[key]), 1)

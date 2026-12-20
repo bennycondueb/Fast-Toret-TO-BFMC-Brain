@@ -12,7 +12,7 @@ from src.utils.messages.messageHandlerSender import messageHandlerSender
 from src.utils.sharedFrameBuffer import NotifiedFrameReader
 from src.statemachine.systemMode import SystemMode
 from src.utils.logConfig import get_logger
-from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, detectLane, nextSpeed, sanitizeConfig
+from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, LaneTracker, nextSpeed, sanitizeConfig
 
 
 def _clampSpeed(speed, cfg):
@@ -45,6 +45,7 @@ class threadLaneKeeping(ThreadWithStop):
             self.cfg["KP"], self.cfg["KI"], self.cfg["KD"],
             -self.cfg["STEER_LIMIT"], self.cfg["STEER_LIMIT"],
         )
+        self.tracker = LaneTracker(self.cfg)
         self.frameReader = NotifiedFrameReader()
         self.active = False
         self.speed = self.cfg["SPEED_MIN"]
@@ -99,6 +100,7 @@ class threadLaneKeeping(ThreadWithStop):
 
     def _resetControl(self):
         self.pid.reset()
+        self.tracker.reset()
         self.speed = self.cfg["SPEED_MIN"]
         self.missedFrames = 0
         self.lastTimestamp = None
@@ -123,6 +125,7 @@ class threadLaneKeeping(ThreadWithStop):
         self.pid.outMin = -self.cfg["STEER_LIMIT"]
         self.pid.outMax = self.cfg["STEER_LIMIT"]
         self.pid.reset()
+        self.tracker.setConfig(self.cfg)
         self.speed = _clampSpeed(self.speed, self.cfg)
         self.logger.info(f"Lane keeping config updated: {self.cfg}", extra={"file_only": True})
 
@@ -137,13 +140,14 @@ class threadLaneKeeping(ThreadWithStop):
             return
         frame, timestamp, _ = result
 
-        lane = detectLane(frame, self.cfg)
+        lane = self.tracker.update(frame)
         if lane is None:
             self.missedFrames += 1
             if self.missedFrames == self.cfg["MAX_MISSED_FRAMES"]:
                 self.logger.warning("Lane lost, stopping")
                 self._send("speed", 0)
                 self.pid.reset()
+                self.tracker.reset()
                 self.speed = self.cfg["SPEED_MIN"]
                 self.lastTimestamp = None
             return
