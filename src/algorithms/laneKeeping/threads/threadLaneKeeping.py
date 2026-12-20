@@ -5,6 +5,7 @@ from src.utils.messages.allMessages import (
     SteerMotor,
     SpeedMotor,
     LaneKeeping,
+    LaneState,
     LaneDetectorConfig,
 )
 from src.utils.messages.messageHandlerSubscriber import messageHandlerSubscriber
@@ -52,6 +53,7 @@ class threadLaneKeeping(ThreadWithStop):
         self.missedFrames = 0
         self.lastTimestamp = None
         self.lastSent = {"speed": None, "steer": None}
+        self.laneState = None
         self._init_subscribers()
         self._init_senders()
 
@@ -64,6 +66,7 @@ class threadLaneKeeping(ThreadWithStop):
         self.steerSender = messageHandlerSender(self.queuesList, SteerMotor)
         self.speedSender = messageHandlerSender(self.queuesList, SpeedMotor)
         self.laneKeepingSender = messageHandlerSender(self.queuesList, LaneKeeping)
+        self.laneStateSender = messageHandlerSender(self.queuesList, LaneState)
 
     # ================================ SENDING ============================================
     def _send(self, kind, value, force=False):
@@ -97,6 +100,19 @@ class threadLaneKeeping(ThreadWithStop):
             self._stopCar()
             self._resetControl()
             self.logger.info("Lane keeping disabled")
+
+    def _setLaneState(self, state):
+        """Publish the lane state when it changes, and log entering/leaving recovery."""
+        if state == self.laneState:
+            return
+        recovering = state.startswith(("LEFT_ONLY", "RIGHT_ONLY"))
+        wasRecovering = self.laneState is not None and self.laneState.startswith(("LEFT_ONLY", "RIGHT_ONLY"))
+        if recovering and not wasRecovering:
+            self.logger.warning(f"Only one lane line visible ({state}): recovery at reduced speed")
+        elif wasRecovering and not recovering:
+            self.logger.info(f"Lane recovery ended ({state})")
+        self.laneState = state
+        self.laneStateSender.send(state)
 
     def _resetControl(self):
         self.pid.reset()
@@ -142,6 +158,7 @@ class threadLaneKeeping(ThreadWithStop):
 
         lane = self.tracker.update(frame)
         if lane is None:
+            self._setLaneState("NONE")
             self.missedFrames += 1
             if self.missedFrames == self.cfg["MAX_MISSED_FRAMES"]:
                 self.logger.warning("Lane lost, stopping")
@@ -157,6 +174,11 @@ class threadLaneKeeping(ThreadWithStop):
         self.lastTimestamp = timestamp
         steer = self.cfg["STEER_SIGN"] * self.pid(lane["error"], dt)
         self.speed = nextSpeed(self.speed, lane["error"], self.cfg)
+        if lane["state"] != "BOTH":
+            # one line only: the car is likely outside the lane. The error already
+            # points back across the visible line; go slowly while recovering.
+            self.speed = min(self.speed, self.cfg["RECOVERY_SPEED"])
+        self._setLaneState(lane["state"] + ("_OUTSIDE" if lane["outside"] else ""))
 
         self._send("steer", steer)
         self._send("speed", self.speed)

@@ -391,3 +391,38 @@ def test_tracker_knows_when_the_car_is_outside_the_lane():
     assert lane["outside"] == "right"
     assert lane["error"] < -150   # steer left, back across the line
 
+
+class _FakeFrameReader:
+    def read(self, notification):
+        return np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8), 1.0, notification
+
+    def close(self):
+        pass
+
+
+class _RecordingSender:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, value):
+        self.sent.append(value)
+
+
+def test_thread_recovers_at_low_speed_with_one_line():
+    queues = {name: queue.Queue() for name in ("Critical", "Warning", "General", "Config")}
+    thread = threadLaneKeeping(queues)
+    thread.frameReader = _FakeFrameReader()
+    thread.cameraSubscriber = type("Sub", (), {"receive": lambda self: {"seq": 1}})()
+    thread.speedSender, thread.steerSender = _RecordingSender(), _RecordingSender()
+    thread.laneStateSender, thread.laneKeepingSender = _RecordingSender(), _RecordingSender()
+    thread.active = True
+    thread.speed = DEFAULT_CONFIG["BASE_SPEED"]
+    thread.tracker.update = lambda frame: {
+        "center": 50.0, "left": None, "right": 150.0, "error": -205.5, "state": "RIGHT_ONLY",
+        "outside": "right", "leftConfidence": None, "rightConfidence": 0.9,
+    }
+    for _ in range(3):
+        thread.thread_work()
+    assert all(int(v) <= DEFAULT_CONFIG["RECOVERY_SPEED"] for v in thread.speedSender.sent)
+    assert int(thread.steerSender.sent[-1]) < 0
+    assert thread.laneStateSender.sent == ["RIGHT_ONLY_OUTSIDE"]
