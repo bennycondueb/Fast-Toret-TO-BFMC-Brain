@@ -11,6 +11,7 @@ from src.algorithms.laneKeeping.laneDetector import (
     DEFAULT_CONFIG,
     LaneTracker,
     PID,
+    RESULT_KEYS,
     detectLane,
     drawLaneOverlay,
     nextSpeed,
@@ -230,7 +231,8 @@ def _drawCurve(frame, xAtEval, slope, bend=0.0, value=160, thickness=7):
 
 
 def _perspectiveLane(centre=255.5, bend=0.0):
-    """Two lines converging upwards like the real track (see ../Frames), 200 px apart in the band."""
+    """Two lines converging upwards like the real track (see ../Frames): 200 px apart
+    at the band centre and meeting near HORIZON_Y, like the measured 1.6 px/row."""
     frame = _road()
     _drawCurve(frame, centre - 100, -0.7, bend)
     _drawCurve(frame, centre + 100, 0.9, bend)
@@ -249,17 +251,14 @@ def test_turning_lane_needs_curved_fit():
     lane = detectLane(frame)
     assert lane is not None and lane["left"] is not None and lane["right"] is not None
     assert lane["error"] == pytest.approx(0.0, abs=2.0)
-    # over the whole band (a short piece of a curve is locally straight) the
-    # curve only fits a parabola
-    fullBand = dict(DEFAULT_CONFIG, MIN_LINE_SLICES=DEFAULT_CONFIG["NUM_SLICES"])
-    assert detectLane(frame, fullBand) is not None
-    assert detectLane(frame, dict(fullBand, FIT_DEGREE=1)) is None
+    assert lane["state"] == "BOTH"
+    # a straight fit leaves only short, low-confidence pieces of the curve
+    assert detectLane(frame, dict(DEFAULT_CONFIG, FIT_DEGREE=1)) is None
 
 
 def test_too_sharp_bend_is_not_a_lane_line():
     frame = _perspectiveLane(bend=0.06)
-    fullBand = dict(DEFAULT_CONFIG, MIN_LINE_SLICES=DEFAULT_CONFIG["NUM_SLICES"])
-    assert detectLane(frame, dict(fullBand, MAX_BEND_PX=10)) is None
+    assert detectLane(frame, dict(DEFAULT_CONFIG, MAX_BEND_PX=10)) is None
 
 
 def _paper(frame):
@@ -311,7 +310,7 @@ def test_tracker_rejects_a_sudden_jump_then_relocks():
         assert tracker.update(jumped) is None
     lane = tracker.update(jumped)                  # memory dropped: relocked
     assert lane["right"] == pytest.approx(415.5, abs=0.5)
-    assert set(lane) == {"center", "left", "right", "error"}
+    assert set(lane) == set(RESULT_KEYS)
 
 
 def test_tracker_without_memory_is_stateless():
@@ -337,3 +336,58 @@ def test_tracker_set_config_resets_memory():
         tracker.update(_frame(RIGHT))
     tracker.setConfig(dict(DEFAULT_CONFIG, KP=2.0))
     assert tracker.update(_frame(RIGHT + 60)) is not None
+
+
+# ---------------------------------- best left/right, lane state, recovery ----------------------------------
+def test_lane_state_reports_which_lines_are_seen():
+    both = detectLane(_frame(LEFT, RIGHT))
+    assert both["state"] == "BOTH" and both["outside"] is None
+    assert both["leftConfidence"] > 0.9 and both["rightConfidence"] > 0.9
+    left = detectLane(_frame(LEFT))
+    assert left["state"] == "LEFT_ONLY" and left["rightConfidence"] is None
+    right = detectLane(_frame(RIGHT))
+    assert right["state"] == "RIGHT_ONLY" and right["outside"] is None  # on its own side: inside
+    assert detectLane(_frame()) is None
+    assert detectLane(_frame(), debug=True)["state"] == "NONE"
+
+
+def test_lane_width_follows_the_perspective():
+    # higher up the lane is narrower (~ (y - HORIZON_Y) / (LANE_WIDTH_REF_Y - HORIZON_Y)),
+    # so moving the band must not break the pair
+    for scanY in (130, 150, 200, 225):
+        lane = detectLane(_perspectiveLane(), dict(DEFAULT_CONFIG, SCAN_Y=scanY))
+        assert lane["state"] == "BOTH", scanY
+        # the fixture's slopes (-0.7, +0.9) move its true centre by 0.1 px per row
+        yEval = scanY + (DEFAULT_CONFIG["SCAN_HEIGHT"] - 1) / 2.0
+        assert lane["error"] == pytest.approx(0.1 * (yEval - Y_EVAL), abs=1.5), scanY
+
+
+def test_single_line_centre_uses_the_perspective_half_width():
+    cfg = dict(DEFAULT_CONFIG, SCAN_Y=130)
+    full = detectLane(_perspectiveLane(), cfg)
+    single = _road()
+    _drawCurve(single, 155.5, -0.7)  # left line only
+    lane = detectLane(single, cfg)
+    assert lane["state"] == "LEFT_ONLY"
+    assert lane["center"] == pytest.approx(full["center"], abs=2.0)
+
+
+def test_low_confidence_lines_are_ignored():
+    frame = _road()
+    frame[180:196, 150:160] = 160   # stroke in the 2 top slices of 5: coverage 0.4
+    assert detectLane(frame) is None
+    lane = detectLane(frame, dict(DEFAULT_CONFIG, MIN_LINE_CONFIDENCE=0.3))
+    assert lane["state"] == "LEFT_ONLY"
+
+
+def test_tracker_knows_when_the_car_is_outside_the_lane():
+    tracker = LaneTracker()
+    for _ in range(5):
+        assert tracker.update(_frame(LEFT, RIGHT))["state"] == "BOTH"
+    # the car drifts right over the right line: only that line is seen, sliding left
+    for start in range(RIGHT, 150, -10):
+        lane = tracker.update(_frame(start))
+        assert lane["state"] == "RIGHT_ONLY", start
+    assert lane["outside"] == "right"
+    assert lane["error"] < -150   # steer left, back across the line
+
