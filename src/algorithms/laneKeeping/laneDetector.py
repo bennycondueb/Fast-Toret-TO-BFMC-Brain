@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     "MAX_BEND_PX": 30,             # max curvature: deviation from the chord over the band height
     "LANE_WIDTH_TOL_PX": 60,       # max error of the pair's width vs 2 * LANE_HALF_WIDTH_PX
     "MAX_JUMP_PX": 30,             # max distance of a line from its remembered position (0: off)
-    "MEMORY_FRAMES": 0,            # frames of position memory per line (0: stateless)
+    "MEMORY_FRAMES": 5,            # frames of position memory per line (0: stateless)
     # steering PID: error in pixels -> steer in deci-degrees
     "KP": 3.0,
     "KI": 0.1,
@@ -49,10 +49,10 @@ DEFAULT_CONFIG = {
     "STEER_LIMIT": 250,            # deci-degrees (+-25 deg)
     "STEER_SIGN": 1,               # flip to -1 if the car steers away from the centre
     # speed ramp in mm/s (donkeycar-style throttle stepping)
-    "BASE_SPEED": 400,
-    "SPEED_MIN": 200,
+    "BASE_SPEED": 450,
+    "SPEED_MIN": 300,
     "SPEED_STEP": 50,
-    "RECOVERY_SPEED": 100,         # speed cap while only one line is seen (car likely outside the lane)
+    "RECOVERY_SPEED": 200,         # speed cap while only one line is seen (car likely outside the lane)
     "ERROR_SLOW_THRESHOLD_PX": 40,
     # safety
     "MAX_MISSED_FRAMES": 10,       # frames without a lane before stopping
