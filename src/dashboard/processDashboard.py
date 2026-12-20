@@ -56,6 +56,7 @@ from src.dashboard.components.calibration import Calibration
 from src.dashboard.components.wifi import WifiManager
 from src.dashboard.components.updates import UpdateManager
 from src.dashboard.components.firmware import FirmwareManager
+from src.dashboard.components.resourceProfiler import ResourceProfiler
 
 import src.utils.messages.allMessages as allMessages
 from src.utils.logConfig import get_logger
@@ -134,6 +135,7 @@ class processDashboard(WorkerProcess):
         self.wifi = None
         self.updates = None
         self.firmware = None
+        self.resourceProfiler = None  # created in run(): holds a lock, not picklable
 
         # initialize message handling
         self._initialize_messages()
@@ -180,6 +182,14 @@ class processDashboard(WorkerProcess):
                 "config": self.laneDebugCfg,
                 "defaults": LANE_DEFAULT_CONFIG,
                 "ranges": {key: {"min": r[0], "max": r[1], "step": r[2]} for key, r in CONFIG_RANGES.items()},
+            })
+
+        # AUTO-run resource profiling
+        @self.app.route('/api/resource-profile', methods=['GET'])
+        def api_get_resource_profile():
+            return jsonify({
+                "status": self.resourceProfiler.status(),
+                "runs": self.resourceProfiler.runs(),
             })
 
         # WiFi Management
@@ -469,6 +479,7 @@ class processDashboard(WorkerProcess):
         self.wifi = WifiManager(repo_path)
         self.updates = UpdateManager(repo_path)
         self.firmware = FirmwareManager(repo_path)
+        self.resourceProfiler = ResourceProfiler(os.path.join(repo_path, "runtime", "resource_profiles"))
 
         self._setup_websocket_handlers()
         self._setup_rest_routes()
@@ -579,6 +590,7 @@ class processDashboard(WorkerProcess):
     def handle_driving_mode(self, dataDict):
         """Handle driving mode change."""
         self.stateMachine.request_mode(f"dashboard_{dataDict['Value']}_button")
+        self._sync_resource_profiler()
 
 
     def handle_calibration(self, dataDict, socketId):
@@ -657,8 +669,11 @@ class processDashboard(WorkerProcess):
         except Exception:
             self.cpuCoreUsage = 0
 
+        memoryUsedMb = None
         try:
-            self.memoryUsage = psutil.virtual_memory().percent
+            memory = psutil.virtual_memory()
+            self.memoryUsage = memory.percent
+            memoryUsedMb = (memory.total - memory.available) / (1024 * 1024)
         except Exception:
             self.memoryUsage = 0
             
@@ -668,7 +683,32 @@ class processDashboard(WorkerProcess):
         except Exception:
             self.cpuTemperature = 0
 
+        if self.resourceProfiler is not None:
+            self.resourceProfiler.add_rpi_sample(self.cpuCoreUsage, self.memoryUsage, memoryUsedMb)
+            self._sync_resource_profiler()
+            if self.resourceProfiler.recording:
+                self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
+
         self._spawn_after(1, self.update_hardware_data)
+
+
+    def _sync_resource_profiler(self):
+        """Start a resource run on entering AUTO, finish it on leaving AUTO."""
+        if self.resourceProfiler is None:
+            return
+        try:
+            event, payload = self.resourceProfiler.update_mode(self.stateMachine.get_mode().name)
+            if event == "started":
+                get_logger("Dashboard").info("AUTO: resource profiling started")
+                # make sure the NUCLEO streams heap/stack (accepted only at KL 15/30)
+                self.send_message_to_brain("ToggleResourceMonitor", {"Value": 1})
+                self.socketio.emit('resource_profile_status', {'value': payload})
+            elif event == "finished":
+                get_logger("Dashboard").info(f"AUTO: resource profiling finished ({payload['durationS']:.1f} s)")
+                self.socketio.emit('resource_profile_result', {'value': payload})
+                self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
+        except Exception:
+            self.logger.exception("Resource profiler update failed")
 
 
     def send_heartbeat(self):
@@ -713,6 +753,9 @@ class processDashboard(WorkerProcess):
 
                 if msg == "SerialConnectionState":
                     self.serialConnected = resp
+
+                if msg == "ResourceMonitor" and isinstance(resp, dict) and self.resourceProfiler is not None:
+                    self.resourceProfiler.add_nucleo_sample(resp.get("heap"), resp.get("stack"))
 
                 self.socketio.emit(msg, {"value": resp})
                 if self.debugging:

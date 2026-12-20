@@ -392,6 +392,41 @@ def test_tracker_knows_when_the_car_is_outside_the_lane():
     assert lane["error"] < -150   # steer left, back across the line
 
 
+def _lockOntoWrongSide(tracker):
+    """Make the tracker remember the left line as the right one: a single line
+    right of the image centre (so: the right line) that slides to the left line's place."""
+    for start in range(LEFT + 110, LEFT - 1, -10):
+        tracker.update(_frame(start))
+
+
+def test_tracker_relocks_when_a_lane_pair_contradicts_the_memory():
+    tracker = LaneTracker()
+    _lockOntoWrongSide(tracker)
+    # the real right line appears: it is a full lane width from the remembered "right"
+    lane = tracker.update(_frame(LEFT, RIGHT))
+    assert lane["state"] == "RIGHT_ONLY" and lane["outside"] == "right"
+    for _ in range(DEFAULT_CONFIG["MEMORY_FRAMES"] - 1):
+        tracker.update(_frame(LEFT, RIGHT))
+    lane = tracker.update(_frame(LEFT, RIGHT))     # memory dropped: relocked onto the pair
+    assert lane["state"] == "BOTH"
+    assert lane["left"] == pytest.approx(155.5, abs=0.5)
+    assert lane["right"] == pytest.approx(355.5, abs=0.5)
+    assert lane["error"] == pytest.approx(0.0, abs=0.5)
+
+
+def test_tracker_keeps_its_lane_next_to_a_rejected_pair():
+    # the car's lane is LEFT..RIGHT; the left line vanishes and a line of the next
+    # lane shows up right of it (150 px: within LANE_WIDTH_TOL_PX of a lane width).
+    # That pair does not contain the image centre, so it must not cause a relock.
+    tracker = LaneTracker()
+    for _ in range(5):
+        tracker.update(_frame(LEFT, RIGHT))
+    for _ in range(3 * DEFAULT_CONFIG["MEMORY_FRAMES"]):
+        lane = tracker.update(_frame(RIGHT, RIGHT + 150))
+        assert lane["state"] == "RIGHT_ONLY"
+        assert lane["right"] == pytest.approx(355.5, abs=0.5)
+
+
 class _FakeFrameReader:
     def read(self, notification):
         return np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8), 1.0, notification

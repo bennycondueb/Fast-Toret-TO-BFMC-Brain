@@ -261,6 +261,37 @@ export interface LaneDebugResponse {
     ranges: { [key: string]: LaneDebugRange };
 }
 
+export interface ResourceMetricSummary {
+    peak: number;
+    average: number;
+    median: number;
+    samples: number;
+}
+
+export type ResourceMetricName = 'rpi_cpu' | 'rpi_ram' | 'rpi_ram_mb' | 'nucleo_heap' | 'nucleo_stack';
+
+export interface ResourceProfileRun {
+    id: string;
+    startedAt: number;
+    endedAt: number;
+    durationS: number;
+    endMode: string;
+    metrics: { [key in ResourceMetricName]?: ResourceMetricSummary | null };
+}
+
+export interface ResourceProfileStatus {
+    recording: boolean;
+    startedAt: number | null;
+    elapsedS: number;
+    samples: { [key in ResourceMetricName]?: number };
+    live: { [key in ResourceMetricName]?: number | null };
+}
+
+export interface ResourceProfileResponse {
+    status: ResourceProfileStatus;
+    runs: ResourceProfileRun[];
+}
+
 @Injectable({
     providedIn: 'root'
 })
@@ -272,6 +303,11 @@ export class ApiService {
     // Lane detection debug
     getLaneDebug(): Observable<LaneDebugResponse> {
         return this.http.get<LaneDebugResponse>(`${this.baseUrl}/api/lane-debug`);
+    }
+
+    // AUTO-run resource profiling
+    getResourceProfile(): Observable<ResourceProfileResponse> {
+        return this.http.get<ResourceProfileResponse>(`${this.baseUrl}/api/resource-profile`);
     }
 
     // WiFi Management

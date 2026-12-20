@@ -66,7 +66,9 @@ export class WebSocketService {
     'ImuAck',
     'console_log',
     'lane_debug_config',
-    'lane_debug_info'
+    'lane_debug_info',
+    'resource_profile_status',
+    'resource_profile_result'
   ]);
 
   constructor() {
@@ -224,6 +226,14 @@ export class WebSocketService {
 
   receiveLaneDebugInfo(): Observable<any> {
     return this.webSocket.fromEvent('lane_debug_info');
+  }
+
+  receiveResourceProfileStatus(): Observable<any> {
+    return this.webSocket.fromEvent('resource_profile_status');
+  }
+
+  receiveResourceProfileResult(): Observable<any> {
+    return this.webSocket.fromEvent('resource_profile_result');
   }
 
   receiveConsoleLog(): Observable<any> {

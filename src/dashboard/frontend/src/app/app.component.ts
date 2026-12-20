@@ -40,11 +40,12 @@ import * as CryptoJS from 'crypto-js';
 import { ClusterService } from './cluster/cluster.service';
 import { ConsoleComponent } from './console/console.component';
 import { LaneDebugComponent } from './lane-debug/lane-debug.component';
+import { ResourceProfileComponent } from './resource-profile/resource-profile.component';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [CommonModule, ClusterComponent, TableComponent, StateSwitchComponent, SettingsComponent, ConsoleComponent, LaneDebugComponent, FormsModule],
+  imports: [CommonModule, ClusterComponent, TableComponent, StateSwitchComponent, SettingsComponent, ConsoleComponent, LaneDebugComponent, ResourceProfileComponent, FormsModule],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css'
 })
@@ -85,6 +86,7 @@ export class AppComponent implements OnDestroy {
   private autoReconnectInterval: any;
   private currentSerialConnectionStateSubscription: Subscription | undefined;
   private isMobileDrivingSubscription: Subscription | undefined;
+  private resourceProfileResultSubscription: Subscription | undefined;
   @ViewChild(ClusterComponent) clusterComponent!: ClusterComponent;
   @ViewChild(TableComponent) tableComponent!: TableComponent;
   @ViewChild('stateSwitch') stateSwitchComponent!: StateSwitchComponent;
@@ -129,6 +131,15 @@ export class AppComponent implements OnDestroy {
       (message) => {
         if (this.isAuthenticated) {
           this.webSocketService.sendMessageToFlask(`{"Name": "Heartbeat"}`);
+        }
+      }
+    );
+
+    // mark a finished AUTO run as unseen until the resource drawer is opened
+    this.resourceProfileResultSubscription = this.webSocketService.receiveResourceProfileResult().subscribe(
+      () => {
+        if (!this.showResourceProfile) {
+          this.resourceProfileUnseen = true;
         }
       }
     );
@@ -257,6 +268,8 @@ export class AppComponent implements OnDestroy {
   }
 
   ngOnDestroy() {
+    this.resourceProfileResultSubscription?.unsubscribe();
+
     if (this.alertInterval) {
       clearInterval(this.alertInterval);
     }
@@ -339,9 +352,27 @@ export class AppComponent implements OnDestroy {
 
   toggleLaneDebug() {
     this.showLaneDebug = !this.showLaneDebug;
+    if (this.showLaneDebug) {
+      this.showResourceProfile = false;  // both drawers sit on the left edge
+    }
   }
 
   closeLaneDebug() {
     this.showLaneDebug = false;
+  }
+
+  showResourceProfile: boolean = false;
+  resourceProfileUnseen: boolean = false;
+
+  toggleResourceProfile() {
+    this.showResourceProfile = !this.showResourceProfile;
+    if (this.showResourceProfile) {
+      this.showLaneDebug = false;
+      this.resourceProfileUnseen = false;
+    }
+  }
+
+  closeResourceProfile() {
+    this.showResourceProfile = false;
   }
 }

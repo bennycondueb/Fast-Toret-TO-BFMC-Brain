@@ -277,7 +277,12 @@ def _findLines(slices, yEval, bandHeight, cfg):
     return kept
 
 
-def _selectLane(lines, prior, width, yEval, cfg):
+def _xAt(line, y):
+    """x of a line's fit at row y."""
+    return float(np.polyval(line["coef"], y - line["yEval"]))
+
+
+def _selectLane(lines, prior, width, yEval, cfg, yCar=None):
     """Pick the best left and right lines. Returns (left, right, gated).
 
     The best pair about a lane width apart wins; without one, the best single
@@ -285,10 +290,15 @@ def _selectLane(lines, prior, width, yEval, cfg):
     Scores: confidence, minus penalties for the width error and for the
     distance from the remembered positions.
     gated[side] is True when a line was seen on that side but rejected for
-    jumping too far from the remembered position.
+    jumping too far from the remembered position. gated["pair"] is True when no
+    pair was accepted, but a lane-width pair around the image centre at row
+    yCar (the band row closest to the car; default yEval) was seen and
+    rejected only for jumping: the car is inside that lane, so the memory is
+    likely wrong (e.g. the left line remembered as the right one).
     """
     prior = prior or {}
     priorL, priorR = prior.get("left"), prior.get("right")
+    yCar = yEval if yCar is None else yCar
     maxJump = cfg["MAX_JUMP_PX"]
     imageCentre = (width - 1) / 2.0
     halfWidth = _expectedHalfWidth(yEval, cfg)
@@ -320,18 +330,22 @@ def _selectLane(lines, prior, width, yEval, cfg):
         return line["confidence"] - 0.5 * jump / jumpScale
 
     best, bestScore = (None, None), None
+    pairGated = False
     for a in lines:
         for b in lines:
             if a is b or a["x"] >= b["x"]:
                 continue
             widthError = abs((b["x"] - a["x"]) - 2.0 * halfWidth)
-            if widthError > widthTol or not gateOk(a, "left") or not gateOk(b, "right"):
+            if widthError > widthTol:
+                continue
+            if not gateOk(a, "left") or not gateOk(b, "right"):
+                pairGated = pairGated or _xAt(a, yCar) < imageCentre < _xAt(b, yCar)
                 continue
             score = value(a, "left") + value(b, "right") - 0.5 * widthError / max(1.0, widthTol)
             if bestScore is None or score > bestScore:
                 best, bestScore = (a, b), score
 
-    gated = {"left": False, "right": False}
+    gated = {"left": False, "right": False, "pair": pairGated and best[0] is None}
     if best[0] is None:
         for line in lines:
             side = naturalSide(line)
@@ -387,7 +401,9 @@ def detectLane(frame, cfg=DEFAULT_CONFIG, debug=False, prior=None):
     edges = _sliceEdges(bandHeight, cfg["NUM_SLICES"])
     slices = _findCandidates(mask, y0, edges, cfg)
     lines = _findLines(slices, yEval, bandHeight, cfg)
-    leftLine, rightLine, gated = _selectLane(lines, prior, width, yEval, cfg)
+    # in a turn the lane leaves the image centre at yEval first: judge whether
+    # the car is inside a lane at the band's bottom row, the closest to the car
+    leftLine, rightLine, gated = _selectLane(lines, prior, width, yEval, cfg, yCar=y1 - 1)
 
     left = None if leftLine is None else leftLine["x"]
     right = None if rightLine is None else rightLine["x"]
@@ -456,8 +472,11 @@ class LaneTracker:
     MAX_JUMP_PX between frames, and a single line keeps its identity (left or
     right) while it slides across the image. If a side keeps being rejected, or
     is not seen while the other line is, for MEMORY_FRAMES frames in a row its
-    memory is dropped (relock), and all memory is dropped after
-    MAX_MISSED_FRAMES frames without a lane.
+    memory is dropped (relock). All memory is dropped when a lane-width pair
+    around the image centre (at the band's bottom row: the car is inside that
+    lane) is rejected by the memory for MEMORY_FRAMES frames
+    in a row (the memory has a line on the wrong side, which would otherwise
+    keep being accepted), and after MAX_MISSED_FRAMES frames without a lane.
     """
 
     def __init__(self, cfg=DEFAULT_CONFIG):
@@ -469,6 +488,7 @@ class LaneTracker:
         self.history = {"left": deque(maxlen=size), "right": deque(maxlen=size)}
         self.rejectStreak = {"left": 0, "right": 0}
         self.unseenStreak = {"left": 0, "right": 0}
+        self.pairRejectStreak = 0
         self.missed = 0
 
     def setConfig(self, cfg):
@@ -504,6 +524,13 @@ class LaneTracker:
                     # only the other line is seen: a stale position must not
                     # claim it. With no lane at all, MAX_MISSED_FRAMES applies.
                     self._age(side, self.unseenStreak, memory)
+            # after the update above, so the line on the wrong side is cleared too
+            self.pairRejectStreak = self.pairRejectStreak + 1 if result["gated"]["pair"] else 0
+            if self.pairRejectStreak >= memory:
+                for side in ("left", "right"):
+                    self.history[side].clear()
+                    self.rejectStreak[side] = self.unseenStreak[side] = 0
+                self.pairRejectStreak = 0
         if result["center"] is None:
             self.missed += 1
             if self.missed >= int(self.cfg["MAX_MISSED_FRAMES"]):
