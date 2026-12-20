@@ -1,7 +1,7 @@
 .lane-debug-drawer {
   position: fixed;
   top: 0;
-  right: 0;
+  left: 0;
   width: min(340px, 90vw);
   height: 100dvh;
   z-index: 9000;
@@ -9,7 +9,7 @@
   flex-direction: column;
   background: rgba(45, 54, 58, 0.96);
   color: rgba(255, 255, 255, 0.9);
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
   font-family: "poppins", sans-serif;
   padding: 12px 14px;
   box-sizing: border-box;
