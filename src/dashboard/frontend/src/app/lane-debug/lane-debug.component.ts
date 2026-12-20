@@ -14,6 +14,10 @@ interface LaneDebugInfo {
   left: number | null;
   right: number | null;
   center: number | null;
+  leftConfidence: number | null;
+  rightConfidence: number | null;
+  state: 'BOTH' | 'LEFT_ONLY' | 'RIGHT_ONLY' | 'NONE';
+  outside: 'left' | 'right' | null;
 }
 
 // Live tuning of laneDetector.DEFAULT_CONFIG. While open, the backend draws the
@@ -30,10 +34,10 @@ export class LaneDebugComponent implements OnInit, OnChanges, OnDestroy {
   @Output() close = new EventEmitter<void>();
 
   readonly groups: SliderGroup[] = [
-    { title: 'Detection', keys: ['SCAN_Y', 'SCAN_HEIGHT', 'LINE_CONTRAST', 'MAX_LINE_WIDTH_PX', 'MIN_LINE_PIXELS', 'LANE_HALF_WIDTH_PX'] },
-    { title: 'Lane regularity', keys: ['NUM_SLICES', 'MIN_LINE_WIDTH_PX', 'MAX_STEP_PX', 'MIN_LINE_SLICES', 'FIT_DEGREE', 'FIT_TOLERANCE_PX', 'MAX_BEND_PX', 'LANE_WIDTH_TOL_PX', 'MAX_JUMP_PX', 'MEMORY_FRAMES'] },
+    { title: 'Detection', keys: ['SCAN_Y', 'SCAN_HEIGHT', 'LINE_CONTRAST', 'MAX_LINE_WIDTH_PX', 'MIN_LINE_PIXELS', 'LANE_HALF_WIDTH_PX', 'LANE_WIDTH_REF_Y', 'HORIZON_Y'] },
+    { title: 'Lane regularity', keys: ['NUM_SLICES', 'MIN_LINE_WIDTH_PX', 'MAX_STEP_PX', 'MIN_LINE_CONFIDENCE', 'FIT_DEGREE', 'FIT_TOLERANCE_PX', 'MAX_BEND_PX', 'LANE_WIDTH_TOL_PX', 'MAX_JUMP_PX', 'MEMORY_FRAMES'] },
     { title: 'Steering PID', keys: ['KP', 'KI', 'KD', 'STEER_LIMIT', 'STEER_SIGN'] },
-    { title: 'Speed & safety', keys: ['BASE_SPEED', 'SPEED_MIN', 'SPEED_STEP', 'ERROR_SLOW_THRESHOLD_PX', 'MAX_MISSED_FRAMES'] },
+    { title: 'Speed & safety', keys: ['BASE_SPEED', 'SPEED_MIN', 'SPEED_STEP', 'RECOVERY_SPEED', 'ERROR_SLOW_THRESHOLD_PX', 'MAX_MISSED_FRAMES'] },
   ];
 
   config: { [key: string]: number } = {};

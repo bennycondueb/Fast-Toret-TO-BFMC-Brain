@@ -745,10 +745,12 @@ class processDashboard(WorkerProcess):
         try:
             lane = self.laneDebugTracker.update(frame, debug=True)
             frame = drawLaneOverlay(frame.copy(), lane)
-            self.socketio.emit("lane_debug_info", {"value": {
-                key: None if lane[key] is None else round(float(lane[key]), 1)
-                for key in ("error", "left", "right", "center")
-            }})
+            info = {
+                key: None if lane[key] is None else round(float(lane[key]), 2)
+                for key in ("error", "left", "right", "center", "leftConfidence", "rightConfidence")
+            }
+            info.update({"state": lane["state"], "outside": lane["outside"]})
+            self.socketio.emit("lane_debug_info", {"value": info})
         except Exception:
             self.logger.exception("Failed to draw the lane debug overlay")
         return frame

@@ -11,10 +11,14 @@
     </div>
   </div>
 
+  <div class="lane-debug-state" [class.both]="info?.state === 'BOTH'" [class.outside]="info?.outside">
+    <span>{{ info?.state ?? '-' }}</span>
+    <span *ngIf="info?.outside" class="outside-flag">OUTSIDE {{ info?.outside | uppercase }}</span>
+  </div>
   <div class="lane-debug-readout">
     <span>err <b>{{ format(info?.error) }}</b></span>
-    <span class="left">L <b>{{ format(info?.left) }}</b></span>
-    <span class="right">R <b>{{ format(info?.right) }}</b></span>
+    <span class="left">L <b>{{ format(info?.left) }}</b> <small>{{ info?.leftConfidence != null ? (info?.leftConfidence | number:'1.2-2') : '' }}</small></span>
+    <span class="right">R <b>{{ format(info?.right) }}</b> <small>{{ info?.rightConfidence != null ? (info?.rightConfidence | number:'1.2-2') : '' }}</small></span>
   </div>
   <p class="lane-debug-note">Live only: values reset when the brain restarts.</p>
 

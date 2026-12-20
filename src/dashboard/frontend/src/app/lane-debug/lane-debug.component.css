@@ -68,6 +68,34 @@
   color: #fff;
 }
 
+.lane-debug-state {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+  font-weight: bold;
+  background: rgba(255, 210, 80, 0.15);
+  color: rgb(255, 210, 80);
+}
+
+.lane-debug-state.both {
+  background: rgba(90, 200, 120, 0.15);
+  color: rgb(120, 220, 140);
+}
+
+.lane-debug-state.outside {
+  background: rgba(255, 90, 90, 0.2);
+  color: rgb(255, 120, 120);
+}
+
+.lane-debug-readout small {
+  opacity: 0.7;
+}
+
 .lane-debug-readout {
   display: flex;
   justify-content: space-between;
