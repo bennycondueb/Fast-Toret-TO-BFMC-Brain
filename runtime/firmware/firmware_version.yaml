@@ -1,3 +1,7 @@
-commit_sha: 6cd8f00ab7f517c8f04b4762e11e22b196499a3a
-downloaded_at: '2026-03-10T13:02:44Z'
+commit_sha: e4959f253d3e9524a03cfff1afdc703248799c3f
+file_path: cmake_build/NUCLEO_F401RE/develop/GCC_ARM/robot_car.bin
+file_name: robot_car.bin
+source: ECC-BFMC/Embedded_Platform
+branch: master
+downloaded_at: '2026-12-12T16:22:27Z'
 file_size: 100844
