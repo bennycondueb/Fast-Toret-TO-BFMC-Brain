@@ -1,11 +1,18 @@
 """Lane detection and steering control for lane keeping.
 
-Pure functions (no messaging) so they can be unit-tested. The approach follows
-donkeycar's LineFollower (autorope/donkeycar, MIT): threshold the local contrast
-in a horizontal band of the image, take a column histogram and drive the peak position with a PID.
+Pure functions (no messaging) so they can be unit-tested. The approach starts
+from donkeycar's LineFollower (autorope/donkeycar, MIT): threshold the local
+contrast in a horizontal band of the image and drive the line position with a PID.
 Here it is extended to two lines: the lane centre is the midpoint between the
 left and right line, and it is steered to the image centre.
+
+Lane regularity: the band is cut into horizontal slices, line-like strokes are
+found in each slice and chained bottom-up; only chains that fit a straight or
+gently curved line (x = poly(y)) are lane lines, the left/right pair must be about
+a lane width apart, and LaneTracker keeps each line near its recent position.
 """
+from collections import deque
+
 from src.utils.math_utils import _clamp
 
 import cv2
@@ -17,8 +24,19 @@ DEFAULT_CONFIG = {
     "SCAN_HEIGHT": 40,             # band height in rows
     "LINE_CONTRAST": 20,           # min gray levels a marking must be brighter than the floor beside it
     "MAX_LINE_WIDTH_PX": 41,       # bright areas wider than this are not lines (odd)
-    "MIN_LINE_PIXELS": 6,          # min mask pixels in a column to accept a line
-    "LANE_HALF_WIDTH_PX": 100,     # half lane width in the band, used when only one line is visible
+    "MIN_LINE_PIXELS": 6,          # min mask pixels of a stroke in one slice
+    "LANE_HALF_WIDTH_PX": 100,     # half lane width at the band centre (pair check, single-line fallback)
+    # lane regularity: only line-shaped, lane-width-apart, temporally stable strokes count
+    "NUM_SLICES": 5,               # horizontal slices the band is cut into
+    "MIN_LINE_WIDTH_PX": 2,        # strokes narrower than this are noise
+    "MAX_STEP_PX": 12,             # max x offset from the predicted position in the next slice
+    "MIN_LINE_SLICES": 3,          # slices a line must appear in
+    "FIT_DEGREE": 2,               # 1: straight lines only, 2: straight or turning
+    "FIT_TOLERANCE_PX": 4.0,       # max RMS distance of a line's points from its fit
+    "MAX_BEND_PX": 30,             # max curvature: deviation from the chord over the band height
+    "LANE_WIDTH_TOL_PX": 60,       # max error of the pair's width vs 2 * LANE_HALF_WIDTH_PX
+    "MAX_JUMP_PX": 40,             # max distance of a line from its remembered position (0: off)
+    "MEMORY_FRAMES": 5,            # frames of position memory per line (0: stateless)
     # steering PID: error in pixels -> steer in deci-degrees
     "KP": 1.5,
     "KI": 0.0,
@@ -42,6 +60,16 @@ CONFIG_RANGES = {
     "MAX_LINE_WIDTH_PX": (3, 101, 2),
     "MIN_LINE_PIXELS": (1, 120, 1),
     "LANE_HALF_WIDTH_PX": (20, 256, 1),
+    "NUM_SLICES": (2, 20, 1),
+    "MIN_LINE_WIDTH_PX": (1, 40, 1),
+    "MAX_STEP_PX": (1, 60, 1),
+    "MIN_LINE_SLICES": (2, 20, 1),
+    "FIT_DEGREE": (1, 2, 1),
+    "FIT_TOLERANCE_PX": (0.5, 20.0, 0.5),
+    "MAX_BEND_PX": (0, 120, 1),
+    "LANE_WIDTH_TOL_PX": (5, 200, 1),
+    "MAX_JUMP_PX": (0, 200, 1),
+    "MEMORY_FRAMES": (0, 30, 1),
     "KP": (0.0, 5.0, 0.05),
     "KI": (0.0, 1.0, 0.01),
     "KD": (0.0, 1.0, 0.01),
@@ -88,28 +116,6 @@ def sanitizeConfig(updates, base=DEFAULT_CONFIG):
 
 
 
-def _linePosition(hist, start, stop, minPixels):
-    """Centre column of the strongest line in hist[start:stop], or None.
-
-    The line is the contiguous run of columns around the peak whose count is at
-    least half the peak; its midpoint is returned so wide lines are centred.
-    """
-    segment = hist[start:stop]
-    if segment.size == 0:
-        return None
-    peak = int(np.argmax(segment))
-    peakValue = int(segment[peak])
-    if peakValue < minPixels:
-        return None
-    half = peakValue / 2.0
-    left = peak
-    while left > 0 and segment[left - 1] >= half:
-        left -= 1
-    right = peak
-    while right < segment.size - 1 and segment[right + 1] >= half:
-        right += 1
-    return start + (left + right) / 2.0
-
 
 def _bandMask(frame, cfg):
     """Binary mask of the line candidates in the detection band.
@@ -130,28 +136,219 @@ def _bandMask(frame, cfg):
     return y0, y1, mask
 
 
-def detectLane(frame, cfg=DEFAULT_CONFIG, debug=False):
+# a skipped slice (dashed line, occlusion) is allowed inside a chain, two are not
+_MAX_GAP_SLICES = 1
+# score penalty in px for every slice a line is missing, so long lines win
+_MISSING_SLICE_PENALTY = 5.0
+
+
+def _sliceEdges(height, numSlices):
+    """Row offsets of the slice boundaries inside a band of the given height."""
+    n = _clamp(int(numSlices), 1, height)
+    return np.unique(np.linspace(0, height, n + 1).round().astype(int))
+
+
+def _findCandidates(mask, y0, edges, cfg):
+    """Line-like strokes per slice, bottom slice first.
+
+    A stroke is a run of columns whose mask count is at least half the slice
+    height (it crosses the slice), with a plausible line width and enough pixels.
+    Returns a list (one entry per slice) of lists of {"x", "y"} in frame coordinates.
+    """
+    minWidth = int(cfg["MIN_LINE_WIDTH_PX"])
+    maxWidth = int(cfg["MAX_LINE_WIDTH_PX"])
+    minPixels = int(cfg["MIN_LINE_PIXELS"])
+    slices = []
+    for i in range(len(edges) - 2, -1, -1):
+        s0, s1 = int(edges[i]), int(edges[i + 1])
+        counts = np.count_nonzero(mask[s0:s1], axis=0)
+        stroke = (counts >= max(1, (s1 - s0 + 1) // 2)).astype(np.int8)
+        steps = np.diff(np.concatenate(([0], stroke, [0])))
+        starts, ends = np.flatnonzero(steps == 1), np.flatnonzero(steps == -1)
+        y = y0 + (s0 + s1 - 1) / 2.0
+        cands = []
+        for a, b in zip(starts, ends):
+            if minWidth <= b - a <= maxWidth and int(counts[a:b].sum()) >= minPixels:
+                cands.append({"x": (a + b - 1) / 2.0, "y": y})
+        slices.append(cands)
+    return slices
+
+
+def _buildChains(slices, maxStep):
+    """Greedy bottom-up chains of candidates, one per starting candidate.
+
+    The next point is the candidate closest to the position extrapolated from the
+    last two points (or the last point's x), within maxStep pixels.
+    Each chain is a list of (sliceIndex, candidateIndex).
+    """
+    chains = []
+    for k, cands in enumerate(slices):
+        for ci in range(len(cands)):
+            chain = [(k, ci)]
+            gap = 0
+            for j in range(k + 1, len(slices)):
+                if not slices[j]:
+                    gap += 1
+                    if gap > _MAX_GAP_SLICES:
+                        break
+                    continue
+                last = slices[chain[-1][0]][chain[-1][1]]
+                yNext = slices[j][0]["y"]
+                if len(chain) >= 2:
+                    prev = slices[chain[-2][0]][chain[-2][1]]
+                    slope = (last["x"] - prev["x"]) / (last["y"] - prev["y"])
+                    predicted = last["x"] + slope * (yNext - last["y"])
+                else:
+                    predicted = last["x"]
+                dists = [abs(c["x"] - predicted) for c in slices[j]]
+                best = int(np.argmin(dists))
+                if dists[best] <= maxStep:
+                    chain.append((j, best))
+                    gap = 0
+                else:
+                    gap += 1
+                    if gap > _MAX_GAP_SLICES:
+                        break
+            chains.append(chain)
+    return chains
+
+
+def _fitChain(chain, slices, yEval, bandHeight, cfg):
+    """Fit x = poly(y - yEval) to a chain; None if it is not line-shaped."""
+    if len(chain) < int(cfg["MIN_LINE_SLICES"]):
+        return None
+    xs = np.array([slices[k][ci]["x"] for k, ci in chain])
+    ys = np.array([slices[k][ci]["y"] for k, ci in chain])
+    # keep at least one spare point so a fit is a real check, not an interpolation
+    degree = max(1, min(int(cfg["FIT_DEGREE"]), len(chain) - 2))
+    coef = np.polyfit(ys - yEval, xs, degree)
+    rms = float(np.sqrt(np.mean((np.polyval(coef, ys - yEval) - xs) ** 2)))
+    if rms > cfg["FIT_TOLERANCE_PX"]:
+        return None
+    if degree == 2 and abs(coef[0]) * bandHeight ** 2 / 4.0 > cfg["MAX_BEND_PX"]:
+        return None
+    return {"chain": chain, "coef": coef, "rms": rms, "x": float(coef[-1]), "yEval": yEval,
+            "n": len(chain), "yMin": float(ys.min()), "yMax": float(ys.max())}
+
+
+def _findLines(slices, yEval, bandHeight, cfg):
+    """Valid, point-disjoint lane lines, best first."""
+    lines = []
+    for chain in _buildChains(slices, cfg["MAX_STEP_PX"]):
+        line = _fitChain(chain, slices, yEval, bandHeight, cfg)
+        if line is not None:
+            lines.append(line)
+    lines.sort(key=lambda line: (-line["n"], line["rms"]))
+    used, kept = set(), []
+    for line in lines:
+        if used.isdisjoint(line["chain"]):
+            kept.append(line)
+            used.update(line["chain"])
+    return kept
+
+
+def _selectLane(lines, prior, width, numSlices, cfg):
+    """Pick the left/right lines. Returns (left, right, gated).
+
+    gated[side] is True when a line was seen on that side but rejected for
+    jumping too far from the remembered position.
+    """
+    prior = prior or {}
+    priorL, priorR = prior.get("left"), prior.get("right")
+    maxJump = cfg["MAX_JUMP_PX"]
+    imageCentre = (width - 1) / 2.0
+
+    def jump(line, side):
+        p = priorL if side == "left" else priorR
+        return 0.0 if p is None else abs(line["x"] - p)
+
+    def gateOk(line, side):
+        p = priorL if side == "left" else priorR
+        return p is None or maxJump <= 0 or abs(line["x"] - p) <= maxJump
+
+    def naturalSide(line):
+        x = line["x"]
+        if priorL is not None and priorR is not None:
+            return "left" if abs(x - priorL) <= abs(x - priorR) else "right"
+        if priorL is not None or priorR is not None:
+            side, p = ("left", priorL) if priorL is not None else ("right", priorR)
+            if maxJump <= 0 or abs(x - p) <= maxJump:
+                return side
+            return "right" if x > p else "left"
+        return "left" if x < imageCentre else "right"
+
+    def cost(line, side):
+        return jump(line, side) + line["rms"] + _MISSING_SLICE_PENALTY * (numSlices - line["n"])
+
+    expected = 2.0 * cfg["LANE_HALF_WIDTH_PX"]
+    best, bestScore = (None, None), None
+    for a in lines:
+        for b in lines:
+            if a is b or a["x"] >= b["x"]:
+                continue
+            widthError = abs((b["x"] - a["x"]) - expected)
+            if widthError > cfg["LANE_WIDTH_TOL_PX"] or not gateOk(a, "left") or not gateOk(b, "right"):
+                continue
+            score = widthError + cost(a, "left") + cost(b, "right")
+            if bestScore is None or score < bestScore:
+                best, bestScore = (a, b), score
+
+    gated = {"left": False, "right": False}
+    if best[0] is None:
+        for line in lines:
+            side = naturalSide(line)
+            if not gateOk(line, side):
+                gated[side] = True
+                continue
+            score = cost(line, side)
+            if bestScore is None or score < bestScore:
+                best = (line, None) if side == "left" else (None, line)
+                bestScore = score
+    left, right = best
+    gated["left"] = gated["left"] and left is None
+    gated["right"] = gated["right"] and right is None
+    return left, right, gated
+
+
+def _polyline(line, y0, y1, halfSlice):
+    """Integer points of a line's fit over its own extent, for drawing."""
+    top = max(y0, line["yMin"] - halfSlice)
+    bottom = min(y1 - 1, line["yMax"] + halfSlice)
+    ys = np.linspace(top, bottom, 12)
+    xs = np.polyval(line["coef"], ys - line["yEval"])
+    return np.stack([xs, ys], axis=1).round().astype(np.int32)
+
+
+def detectLane(frame, cfg=DEFAULT_CONFIG, debug=False, prior=None):
     """Find the lane centre in a BGR (or grayscale) frame.
 
     Returns {"center", "left", "right", "error"} where error is the lane centre
     minus the image centre in pixels (positive: lane is to the right), or None
-    when no line is visible. left/right are None for a line that was not found.
+    when no line is visible. left/right are None for a line that was not found;
+    they are the line positions at the band's centre row.
 
-    With debug=True the result also holds "y0", "y1" (band rows) and "mask"
-    (the band's line mask), and a dict with center/error None is returned
-    instead of None when no line is visible, so the band can still be drawn.
+    prior: optional {"left": x, "right": x} remembered positions (see LaneTracker);
+    lines further than MAX_JUMP_PX from them are rejected.
+
+    With debug=True the result also holds "y0", "y1" (band rows), "mask" (the
+    band's line mask), "slices" (slice boundary rows), "y_eval", "candidates"
+    ([(x, y, side)], side "left"/"right" if the stroke is part of that line, else None), "lines" ({"left"/"right": polyline or None}), "rejected"
+    (polylines of valid lines not chosen) and "gated", and a dict with
+    center/error None is returned instead of None when no line is visible.
     """
     if frame is None:
         return None
     width = frame.shape[1]
     y0, y1, mask = _bandMask(frame, cfg)
-    hist = np.count_nonzero(mask, axis=0)
+    bandHeight = y1 - y0
+    yEval = y0 + (bandHeight - 1) / 2.0
+    edges = _sliceEdges(bandHeight, cfg["NUM_SLICES"])
+    slices = _findCandidates(mask, y0, edges, cfg)
+    lines = _findLines(slices, yEval, bandHeight, cfg)
+    leftLine, rightLine, gated = _selectLane(lines, prior, width, len(slices), cfg)
 
-    mid = width // 2
-    minPixels = int(cfg["MIN_LINE_PIXELS"])
-    left = _linePosition(hist, 0, mid, minPixels)
-    right = _linePosition(hist, mid, width, minPixels)
-
+    left = None if leftLine is None else leftLine["x"]
+    right = None if rightLine is None else rightLine["x"]
     if left is not None and right is not None:
         center = (left + right) / 2.0
     elif right is not None:
@@ -170,15 +367,103 @@ def detectLane(frame, cfg=DEFAULT_CONFIG, debug=False):
         "error": None if center is None else center - (width - 1) / 2.0,
     }
     if debug:
-        result.update({"y0": y0, "y1": y1, "mask": mask})
+        halfSlice = bandHeight / (2.0 * max(1, len(slices)))
+        sideOf = {}
+        for side, line in (("left", leftLine), ("right", rightLine)):
+            if line is not None:
+                sideOf.update({point: side for point in line["chain"]})
+        result.update({
+            "y0": y0,
+            "y1": y1,
+            "mask": mask,
+            "slices": [y0 + int(e) for e in edges],
+            "y_eval": yEval,
+            "gated": gated,
+            "candidates": [
+                (c["x"], c["y"], sideOf.get((k, ci)))
+                for k, cands in enumerate(slices) for ci, c in enumerate(cands)
+            ],
+            "lines": {
+                "left": None if leftLine is None else _polyline(leftLine, y0, y1, halfSlice),
+                "right": None if rightLine is None else _polyline(rightLine, y0, y1, halfSlice),
+            },
+            "rejected": [
+                _polyline(line, y0, y1, halfSlice)
+                for line in lines if line is not leftLine and line is not rightLine
+            ],
+        })
     return result
+
+
+class LaneTracker:
+    """detectLane with a short memory of where each line was.
+
+    Keeps the last MEMORY_FRAMES accepted positions per line; their median is
+    the prior passed to detectLane, so a line may not jump more than
+    MAX_JUMP_PX between frames. If a side keeps being rejected for
+    MEMORY_FRAMES frames in a row its memory is dropped (relock), and all
+    memory is dropped after MAX_MISSED_FRAMES frames without a lane.
+    """
+
+    def __init__(self, cfg=DEFAULT_CONFIG):
+        self.cfg = dict(cfg)
+        self.reset()
+
+    def reset(self):
+        size = max(1, int(self.cfg["MEMORY_FRAMES"]))
+        self.history = {"left": deque(maxlen=size), "right": deque(maxlen=size)}
+        self.rejectStreak = {"left": 0, "right": 0}
+        self.missed = 0
+
+    def setConfig(self, cfg):
+        self.cfg = dict(cfg)
+        self.reset()
+
+    def prior(self):
+        if int(self.cfg["MEMORY_FRAMES"]) <= 0:
+            return None
+        return {side: float(np.median(h)) if h else None for side, h in self.history.items()}
+
+    def update(self, frame, debug=False):
+        """Detect the lane in frame and update the memory; same result as detectLane."""
+        result = detectLane(frame, self.cfg, debug=True, prior=self.prior())
+        if result is None:
+            return None
+        memory = int(self.cfg["MEMORY_FRAMES"])
+        if memory > 0:
+            for side in ("left", "right"):
+                if result[side] is not None:
+                    self.history[side].append(result[side])
+                    self.rejectStreak[side] = 0
+                elif result["gated"][side]:
+                    self.rejectStreak[side] += 1
+                    if self.rejectStreak[side] >= memory:
+                        self.history[side].clear()
+                        self.rejectStreak[side] = 0
+                else:
+                    self.rejectStreak[side] = 0
+        if result["center"] is None:
+            self.missed += 1
+            if self.missed >= int(self.cfg["MAX_MISSED_FRAMES"]):
+                self.reset()
+        else:
+            self.missed = 0
+
+        if debug:
+            return result
+        if result["center"] is None:
+            return None
+        return {key: result[key] for key in ("center", "left", "right", "error")}
 
 
 def drawLaneOverlay(frame, lane):
     """Draw a detectLane(..., debug=True) result onto a BGR frame in place.
 
-    Yellow: detection band. Green tint: mask pixels. Blue/red: left/right line.
-    Green marker: lane centre. White marker: image centre.
+    Yellow: detection band and slices. Green tint: mask pixels. Dots: strokes
+    (grey unused, blue/red part of the left/right line). Grey curves: line-shaped
+    strokes that were not chosen. Blue/red curves: left/right line fits.
+    Cyan ticks: row where positions are measured. Green marker: lane centre.
+    White marker: image centre.
     """
     if frame is None or lane is None or frame.ndim != 3:
         return frame
@@ -188,12 +473,31 @@ def drawLaneOverlay(frame, lane):
     band = frame[y0:y1]
     hit = mask > 0
     band[hit] = (0.4 * band[hit] + 0.6 * np.array((0, 255, 0))).astype(np.uint8)
+    for y in lane.get("slices", [])[1:-1]:
+        cv2.line(frame, (0, y), (width - 1, y), (0, 140, 140), 1)
     cv2.rectangle(frame, (0, y0), (width - 1, y1 - 1), (0, 255, 255), 1)
 
-    for key, color in (("left", (255, 0, 0)), ("right", (0, 0, 255))):
-        if lane[key] is not None:
+    for points in lane.get("rejected", []):
+        cv2.polylines(frame, [points.reshape(-1, 1, 2)], False, (150, 150, 150), 1, cv2.LINE_AA)
+
+    colors = {"left": (255, 0, 0), "right": (0, 0, 255)}
+    lines = lane.get("lines", {})
+    for key, color in colors.items():
+        points = lines.get(key)
+        if points is not None:
+            cv2.polylines(frame, [points.reshape(-1, 1, 2)], False, color, 2, cv2.LINE_AA)
+        elif lane[key] is not None:
             x = int(round(lane[key]))
             cv2.line(frame, (x, y0), (x, y1 - 1), color, 2)
+
+    for x, y, side in lane.get("candidates", []):
+        color = colors.get(side, (170, 170, 170))
+        cv2.circle(frame, (int(round(x)), int(round(y))), 2, color, -1)
+
+    if "y_eval" in lane:
+        ye = int(round(lane["y_eval"]))
+        cv2.line(frame, (0, ye), (8, ye), (255, 255, 0), 2)
+        cv2.line(frame, (width - 9, ye), (width - 1, ye), (255, 255, 0), 2)
 
     imageCentre = int(round((width - 1) / 2.0))
     cv2.line(frame, (imageCentre, y1), (imageCentre, y1 + 10), (255, 255, 255), 2)

@@ -1,13 +1,15 @@
 """Unit tests for lane detection, speed ramp and PID used by lane keeping."""
 
+import queue
+
+import cv2
 import numpy as np
 import pytest
-
-from multiprocessing import Queue
 
 from src.algorithms.laneKeeping.laneDetector import (
     CONFIG_RANGES,
     DEFAULT_CONFIG,
+    LaneTracker,
     PID,
     detectLane,
     drawLaneOverlay,
@@ -18,6 +20,9 @@ from src.algorithms.laneKeeping.threads.threadLaneKeeping import threadLaneKeepi
 from src.statemachine.systemMode import SystemMode
 
 HEIGHT, WIDTH = 270, 512
+# a lane is 2 * LANE_HALF_WIDTH_PX = 200 px wide in the band: stripes starting at
+# 151 and 351 have centres 155.5 and 355.5, symmetric around the image centre 255.5
+LEFT, RIGHT = 151, 351
 
 
 def _frame(*stripes, width=10):
@@ -29,34 +34,33 @@ def _frame(*stripes, width=10):
 
 
 def test_centered_lane_has_zero_error():
-    # stripe centres 100.5 and 410.5 are symmetric around the image centre 255.5
-    lane = detectLane(_frame(96, 406))
+    lane = detectLane(_frame(LEFT, RIGHT))
     assert lane is not None
-    assert lane["left"] == pytest.approx(100.5, abs=0.5)
-    assert lane["right"] == pytest.approx(410.5, abs=0.5)
+    assert lane["left"] == pytest.approx(155.5, abs=0.5)
+    assert lane["right"] == pytest.approx(355.5, abs=0.5)
     assert lane["error"] == pytest.approx(0.0, abs=0.5)
 
 
 def test_lane_shifted_right_gives_positive_error():
-    lane = detectLane(_frame(146, 456))
+    lane = detectLane(_frame(LEFT + 50, RIGHT + 50))
     assert lane["error"] == pytest.approx(50.0, abs=0.5)
 
 
 def test_lane_shifted_left_gives_negative_error():
-    lane = detectLane(_frame(46, 356))
+    lane = detectLane(_frame(LEFT - 50, RIGHT - 50))
     assert lane["error"] == pytest.approx(-50.0, abs=0.5)
 
 
 def test_right_line_only_uses_half_width():
-    lane = detectLane(_frame(406))
+    lane = detectLane(_frame(RIGHT))
     assert lane["left"] is None
-    assert lane["center"] == pytest.approx(410.5 - DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
+    assert lane["center"] == pytest.approx(355.5 - DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
 
 
 def test_left_line_only_uses_half_width():
-    lane = detectLane(_frame(96))
+    lane = detectLane(_frame(LEFT))
     assert lane["right"] is None
-    assert lane["center"] == pytest.approx(100.5 + DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
+    assert lane["center"] == pytest.approx(155.5 + DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
 
 
 def test_no_lines_returns_none():
@@ -74,11 +78,11 @@ def test_lines_outside_scan_band_are_ignored():
 def test_lines_are_found_at_any_exposure(floor, line):
     # on the real track the lines are only ~40 gray levels brighter than the floor
     frame = np.full((HEIGHT, WIDTH, 3), floor, dtype=np.uint8)
-    for start in (96, 406):
+    for start in (LEFT, RIGHT):
         frame[:, start:start + 10] = line
     lane = detectLane(frame)
-    assert lane["left"] == pytest.approx(100.5, abs=0.5)
-    assert lane["right"] == pytest.approx(410.5, abs=0.5)
+    assert lane["left"] == pytest.approx(155.5, abs=0.5)
+    assert lane["right"] == pytest.approx(355.5, abs=0.5)
 
 
 def test_wide_bright_area_is_not_a_line():
@@ -86,7 +90,7 @@ def test_wide_bright_area_is_not_a_line():
 
 
 def test_grayscale_frame_is_accepted():
-    lane = detectLane(_frame(96, 406)[:, :, 0])
+    lane = detectLane(_frame(LEFT, RIGHT)[:, :, 0])
     assert lane["error"] == pytest.approx(0.0, abs=0.5)
 
 
@@ -158,12 +162,12 @@ def test_sanitize_config_merges_onto_base():
 
 
 def test_debug_detection_returns_band_and_mask():
-    lane = detectLane(_frame(96, 406), debug=True)
+    lane = detectLane(_frame(LEFT, RIGHT), debug=True)
     assert lane["error"] == pytest.approx(0.0, abs=0.5)
     assert lane["y0"] == DEFAULT_CONFIG["SCAN_Y"]
     assert lane["y1"] == DEFAULT_CONFIG["SCAN_Y"] + DEFAULT_CONFIG["SCAN_HEIGHT"]
     assert lane["mask"].shape == (DEFAULT_CONFIG["SCAN_HEIGHT"], WIDTH)
-    assert lane["mask"][:, 100].all()
+    assert lane["mask"][:, 155].all()
 
 
 def test_debug_detection_without_lines_still_returns_band():
@@ -174,7 +178,7 @@ def test_debug_detection_without_lines_still_returns_band():
 
 
 def test_overlay_draws_inside_the_band():
-    frame = _frame(96, 406)
+    frame = _frame(LEFT, RIGHT)
     lane = detectLane(frame, debug=True)
     drawn = drawLaneOverlay(frame.copy(), lane)
     assert drawn.shape == frame.shape
@@ -194,7 +198,8 @@ class _FakeSubscriber:
 
 
 def test_thread_applies_live_config_to_cfg_and_pid():
-    queues = {name: Queue() for name in ("Critical", "Warning", "General", "Config")}
+    # plain queues: nothing has to be pickled to another process
+    queues = {name: queue.Queue() for name in ("Critical", "Warning", "General", "Config")}
     thread = threadLaneKeeping(queues)
     try:
         thread.configSubscriber = _FakeSubscriber(dict(DEFAULT_CONFIG, KP=2.5, KD=0.2, STEER_LIMIT=100))
@@ -204,3 +209,131 @@ def test_thread_applies_live_config_to_cfg_and_pid():
         assert (thread.pid.outMin, thread.pid.outMax) == (-100, 100)
     finally:
         thread.frameReader.close()
+
+
+# ---------------------------------- lane regularity ----------------------------------
+Y_EVAL = DEFAULT_CONFIG["SCAN_Y"] + (DEFAULT_CONFIG["SCAN_HEIGHT"] - 1) / 2.0
+
+
+def _road(floor=90):
+    return np.full((HEIGHT, WIDTH, 3), floor, dtype=np.uint8)
+
+
+def _drawCurve(frame, xAtEval, slope, bend=0.0, value=160, thickness=7):
+    """Line x = xAtEval + slope*t + bend*t^2 with t = y - Y_EVAL, over the lower image."""
+    ys = np.arange(100, HEIGHT, dtype=float)
+    t = ys - Y_EVAL
+    xs = xAtEval + slope * t + bend * t * t
+    points = np.stack([xs, ys], axis=1).round().astype(np.int32).reshape(-1, 1, 2)
+    cv2.polylines(frame, [points], False, (value, value, value), thickness)
+    return frame
+
+
+def _perspectiveLane(centre=255.5, bend=0.0):
+    """Two lines converging upwards like the real track (see ../Frames), 200 px apart in the band."""
+    frame = _road()
+    _drawCurve(frame, centre - 100, -0.7, bend)
+    _drawCurve(frame, centre + 100, 0.9, bend)
+    return frame
+
+
+def test_perspective_lane_is_found():
+    lane = detectLane(_perspectiveLane())
+    assert lane["left"] == pytest.approx(155.5, abs=1.5)
+    assert lane["right"] == pytest.approx(355.5, abs=1.5)
+    assert lane["error"] == pytest.approx(0.0, abs=1.5)
+
+
+def test_turning_lane_needs_curved_fit():
+    frame = _perspectiveLane(bend=0.06)  # ~24 px bend over the band
+    lane = detectLane(frame)
+    assert lane is not None and lane["left"] is not None and lane["right"] is not None
+    assert lane["error"] == pytest.approx(0.0, abs=2.0)
+    # over the whole band (a short piece of a curve is locally straight) the
+    # curve only fits a parabola
+    fullBand = dict(DEFAULT_CONFIG, MIN_LINE_SLICES=DEFAULT_CONFIG["NUM_SLICES"])
+    assert detectLane(frame, fullBand) is not None
+    assert detectLane(frame, dict(fullBand, FIT_DEGREE=1)) is None
+
+
+def test_too_sharp_bend_is_not_a_lane_line():
+    frame = _perspectiveLane(bend=0.06)
+    fullBand = dict(DEFAULT_CONFIG, MIN_LINE_SLICES=DEFAULT_CONFIG["NUM_SLICES"])
+    assert detectLane(frame, dict(fullBand, MAX_BEND_PX=10)) is None
+
+
+def _paper(frame):
+    frame[205:213, 236:256] = 255   # small sheet: crosses one slice only
+    return frame
+
+
+def _box(frame):
+    frame[184:220, 240:262] = 230   # upright box edge spanning the whole band, mid-lane
+    return frame
+
+
+def _thirdLine(frame):
+    return _drawCurve(frame, 455.5, 0.9)  # parallel line half a lane right of the lane
+
+
+def _diagonalEdge(frame):
+    cv2.line(frame, (300, 186), (330, 201), (255, 255, 255), 3)  # short slanted edge
+    return frame
+
+
+@pytest.mark.parametrize("artifact", [_paper, _box, _thirdLine, _diagonalEdge])
+def test_artifacts_do_not_move_the_lane(artifact):
+    clean = detectLane(_perspectiveLane())
+    dirty = detectLane(artifact(_perspectiveLane()))
+    assert dirty is not None
+    assert dirty["left"] == pytest.approx(clean["left"], abs=1.0)
+    assert dirty["right"] == pytest.approx(clean["right"], abs=1.0)
+
+
+def test_debug_result_lists_candidates_and_fits():
+    lane = detectLane(_box(_perspectiveLane()), debug=True)
+    assert lane["y_eval"] == pytest.approx(Y_EVAL)
+    assert len(lane["slices"]) == DEFAULT_CONFIG["NUM_SLICES"] + 1
+    sides = {side for _, _, side in lane["candidates"]}
+    assert sides == {"left", "right", None}       # the box strokes are unused
+    assert lane["lines"]["left"] is not None and lane["lines"]["right"] is not None
+    assert len(lane["rejected"]) == 1             # the box is line-shaped but not part of the lane
+    drawLaneOverlay(_perspectiveLane(), lane)     # draws without errors
+
+
+def test_tracker_rejects_a_sudden_jump_then_relocks():
+    tracker = LaneTracker()
+    for _ in range(5):
+        assert tracker.update(_frame(RIGHT))["right"] == pytest.approx(355.5, abs=0.5)
+    jumped = _frame(RIGHT + 60)                    # 60 px > MAX_JUMP_PX
+    assert detectLane(jumped) is not None          # stateless detection would take it
+    for _ in range(DEFAULT_CONFIG["MEMORY_FRAMES"]):
+        assert tracker.update(jumped) is None
+    lane = tracker.update(jumped)                  # memory dropped: relocked
+    assert lane["right"] == pytest.approx(415.5, abs=0.5)
+    assert set(lane) == {"center", "left", "right", "error"}
+
+
+def test_tracker_without_memory_is_stateless():
+    tracker = LaneTracker(dict(DEFAULT_CONFIG, MEMORY_FRAMES=0))
+    tracker.update(_frame(RIGHT))
+    assert tracker.update(_frame(RIGHT + 60))["right"] == pytest.approx(415.5, abs=0.5)
+
+
+def test_tracker_forgets_after_missed_frames():
+    for misses, forgotten in ((DEFAULT_CONFIG["MAX_MISSED_FRAMES"] - 1, False),
+                              (DEFAULT_CONFIG["MAX_MISSED_FRAMES"], True)):
+        tracker = LaneTracker()
+        for _ in range(5):
+            tracker.update(_frame(RIGHT))
+        for _ in range(misses):
+            assert tracker.update(_frame()) is None
+        assert (tracker.update(_frame(RIGHT + 60)) is not None) == forgotten
+
+
+def test_tracker_set_config_resets_memory():
+    tracker = LaneTracker()
+    for _ in range(5):
+        tracker.update(_frame(RIGHT))
+    tracker.setConfig(dict(DEFAULT_CONFIG, KP=2.0))
+    assert tracker.update(_frame(RIGHT + 60)) is not None
