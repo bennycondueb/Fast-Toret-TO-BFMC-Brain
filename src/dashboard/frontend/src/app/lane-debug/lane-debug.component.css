@@ -1,0 +1,165 @@
+.lane-debug-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(340px, 90vw);
+  height: 100dvh;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(45, 54, 58, 0.96);
+  color: rgba(255, 255, 255, 0.9);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+  font-family: "poppins", sans-serif;
+  padding: 12px 14px;
+  box-sizing: border-box;
+}
+
+.lane-debug-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  padding-bottom: 6px;
+}
+
+.lane-debug-header h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 560;
+}
+
+.lane-debug-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.icon-btn,
+.text-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.8);
+  border-radius: 6px;
+  cursor: pointer;
+  min-height: 28px;
+}
+
+.icon-btn {
+  width: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.text-btn {
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.icon-btn:hover,
+.text-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.lane-debug-state {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+  font-weight: bold;
+  background: rgba(255, 210, 80, 0.15);
+  color: rgb(255, 210, 80);
+}
+
+.lane-debug-state.both {
+  background: rgba(90, 200, 120, 0.15);
+  color: rgb(120, 220, 140);
+}
+
+.lane-debug-state.outside {
+  background: rgba(255, 90, 90, 0.2);
+  color: rgb(255, 120, 120);
+}
+
+.lane-debug-readout small {
+  opacity: 0.7;
+}
+
+.lane-debug-readout {
+  display: flex;
+  justify-content: space-between;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+.lane-debug-readout .left b {
+  color: rgb(90, 140, 255);
+}
+
+.lane-debug-readout .right b {
+  color: rgb(255, 90, 90);
+}
+
+.lane-debug-note {
+  font-size: 11px;
+  opacity: 0.6;
+  margin: 4px 0 6px;
+}
+
+.lane-debug-error {
+  color: rgb(255, 120, 120);
+  font-size: 13px;
+}
+
+.lane-debug-body {
+  overflow-y: auto;
+  flex: 1;
+  padding-right: 4px;
+}
+
+.lane-debug-body h4 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.65;
+}
+
+.slider-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  row-gap: 2px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.slider-name {
+  font-family: 'Courier New', Courier, monospace;
+}
+
+.slider-value {
+  font-family: 'Courier New', Courier, monospace;
+  text-align: right;
+}
+
+.slider-row.changed .slider-value {
+  color: rgb(255, 210, 80);
+}
+
+.slider-row input[type="range"] {
+  grid-column: 1 / -1;
+  width: 100%;
+  accent-color: rgb(255, 210, 80);
+}

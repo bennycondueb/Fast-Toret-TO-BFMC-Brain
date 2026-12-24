@@ -1,0 +1,44 @@
+<aside *ngIf="open" class="lane-debug-drawer" aria-label="Lane detection debug">
+  <div class="lane-debug-header">
+    <h3>Lane debug</h3>
+    <div class="lane-debug-actions">
+      <button class="text-btn" (click)="resetDefaults()" title="Restore DEFAULT_CONFIG">Reset</button>
+      <button class="icon-btn" (click)="handleClose()" aria-label="Close lane debug">
+        <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+          <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="lane-debug-state" [class.both]="info?.state === 'BOTH'" [class.outside]="info?.outside">
+    <span>{{ info?.state ?? '-' }}</span>
+    <span *ngIf="info?.outside" class="outside-flag">OUTSIDE {{ info?.outside | uppercase }}</span>
+  </div>
+  <div class="lane-debug-readout">
+    <span>err <b>{{ format(info?.error) }}</b></span>
+    <span class="left">L <b>{{ format(info?.left) }}</b> <small>{{ info?.leftConfidence != null ? (info?.leftConfidence | number:'1.2-2') : '' }}</small></span>
+    <span class="right">R <b>{{ format(info?.right) }}</b> <small>{{ info?.rightConfidence != null ? (info?.rightConfidence | number:'1.2-2') : '' }}</small></span>
+  </div>
+  <p class="lane-debug-note">Live only: values reset when the brain restarts.</p>
+
+  <p *ngIf="loadError" class="lane-debug-error">{{ loadError }}</p>
+
+  <div class="lane-debug-body" *ngIf="!loadError">
+    <section *ngFor="let group of groups">
+      <h4>{{ group.title }}</h4>
+      <ng-container *ngFor="let key of group.keys">
+        <label *ngIf="ranges[key]" class="slider-row" [class.changed]="isChanged(key)">
+          <span class="slider-name" [title]="'default: ' + format(defaults[key], key)">{{ key }}</span>
+          <span class="slider-value">{{ format(config[key], key) }}</span>
+          <input type="range"
+                 [min]="ranges[key].min"
+                 [max]="ranges[key].max"
+                 [step]="ranges[key].step"
+                 [value]="config[key]"
+                 (input)="onSlide(key, $event)" />
+        </label>
+      </ng-container>
+    </section>
+  </div>
+</aside>

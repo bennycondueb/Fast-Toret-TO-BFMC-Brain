@@ -1,0 +1,75 @@
+<aside *ngIf="open" class="resource-drawer" aria-label="AUTO resource usage">
+  <div class="resource-header">
+    <h3>AUTO resources</h3>
+    <button class="icon-btn" (click)="handleClose()" aria-label="Close resource usage">
+      <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+        <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z" />
+      </svg>
+    </button>
+  </div>
+
+  <div class="resource-status" [class.recording]="status?.recording">
+    <ng-container *ngIf="status?.recording; else idle">
+      <span><span class="rec-dot"></span>REC {{ duration(status?.elapsedS) }}</span>
+      <span>Pi {{ status?.samples?.rpi_cpu ?? 0 }} · NUCLEO {{ status?.samples?.nucleo_heap ?? 0 }}</span>
+    </ng-container>
+    <ng-template #idle><span>Idle: switch to AUTO to record</span></ng-template>
+  </div>
+  <div class="resource-live" *ngIf="status?.recording">
+    <span>CPU <b>{{ value(status?.live?.rpi_cpu, '%') }}</b>%</span>
+    <span>RAM <b>{{ value(status?.live?.rpi_ram, '%') }}</b>%</span>
+    <span>Heap <b>{{ value(status?.live?.nucleo_heap, '%') }}</b>%</span>
+    <span>Stack <b>{{ value(status?.live?.nucleo_stack, '%') }}</b>%</span>
+  </div>
+
+  <p *ngIf="loadError" class="resource-error">{{ loadError }}</p>
+
+  <div class="resource-body" *ngIf="!loadError">
+    <ng-container *ngIf="selected as run; else noRuns">
+      <p class="run-meta">
+        {{ date(run.startedAt) | date:'dd/MM HH:mm:ss' }} · {{ duration(run.durationS) }} · ended in {{ run.endMode }}
+      </p>
+      <table class="resource-table">
+        <thead>
+          <tr>
+            <th></th>
+            <th>Peak</th>
+            <th>Avg</th>
+            <th>Median</th>
+            <th>n</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let row of rows" [class.nucleo]="row.device === 'NUCLEO'">
+            <th [title]="row.note ?? ''">
+              <small>{{ row.device }}</small> {{ row.label }} <small>{{ row.unit }}</small><span *ngIf="row.note">*</span>
+            </th>
+            <ng-container *ngIf="metric(run, row.key) as m; else empty">
+              <td class="peak">{{ value(m.peak, row.unit) }}</td>
+              <td>{{ value(m.average, row.unit) }}</td>
+              <td>{{ value(m.median, row.unit) }}</td>
+              <td class="count">{{ m.samples }}</td>
+            </ng-container>
+            <ng-template #empty>
+              <td colspan="4" class="no-samples">no samples</td>
+            </ng-template>
+          </tr>
+        </tbody>
+      </table>
+      <p class="resource-note">* Stack is the firmware's high watermark: only the peak is meaningful.</p>
+      <p class="resource-note">NUCLEO CPU is not reported by the firmware. Pi samples every 1 s, NUCLEO every 5 s (KL 15/30 needed).</p>
+    </ng-container>
+    <ng-template #noRuns>
+      <p class="resource-note">No AUTO run recorded yet.</p>
+    </ng-template>
+
+    <section *ngIf="runs.length > 0">
+      <h4>Recent runs</h4>
+      <button *ngFor="let r of runs" class="run-item" [class.selected]="r.id === selectedId" (click)="select(r)">
+        <span>{{ date(r.startedAt) | date:'dd/MM HH:mm:ss' }}</span>
+        <span>{{ duration(r.durationS) }}</span>
+        <span class="peak">{{ value(metric(r, 'rpi_cpu')?.peak, '%') }}% CPU</span>
+      </button>
+    </section>
+  </div>
+</aside>

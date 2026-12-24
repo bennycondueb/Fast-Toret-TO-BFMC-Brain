@@ -56,10 +56,18 @@ from src.dashboard.components.calibration import Calibration
 from src.dashboard.components.wifi import WifiManager
 from src.dashboard.components.updates import UpdateManager
 from src.dashboard.components.firmware import FirmwareManager
+from src.dashboard.components.resourceProfiler import ResourceProfiler
 
 import src.utils.messages.allMessages as allMessages
 from src.utils.logConfig import get_logger
 from src.utils.sharedFrameBuffer import NotifiedFrameReader
+from src.algorithms.laneKeeping.laneDetector import (
+    CONFIG_RANGES,
+    DEFAULT_CONFIG as LANE_DEFAULT_CONFIG,
+    LaneTracker,
+    drawLaneOverlay,
+    sanitizeConfig,
+)
 
 
 class processDashboard(WorkerProcess):
@@ -110,6 +118,11 @@ class processDashboard(WorkerProcess):
         # serial connection state
         self.serialConnected = False
 
+        # lane detection debug (overlay + live tuning, never persisted)
+        self.laneDebugEnabled = False
+        self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
+        self.laneDebugTracker = LaneTracker(self.laneDebugCfg)
+
         # configuration
         self.table_state_file = self._get_table_state_path()
 
@@ -122,6 +135,7 @@ class processDashboard(WorkerProcess):
         self.wifi = None
         self.updates = None
         self.firmware = None
+        self.resourceProfiler = None  # created in run(): holds a lock, not picklable
 
         # initialize message handling
         self._initialize_messages()
@@ -159,6 +173,24 @@ class processDashboard(WorkerProcess):
     def _setup_rest_routes(self):
         """Setup REST API routes for request/response operations."""
         from flask import request as flask_request
+
+        # Lane detection debug
+        @self.app.route('/api/lane-debug', methods=['GET'])
+        def api_get_lane_debug():
+            return jsonify({
+                "enabled": self.laneDebugEnabled,
+                "config": self.laneDebugCfg,
+                "defaults": LANE_DEFAULT_CONFIG,
+                "ranges": {key: {"min": r[0], "max": r[1], "step": r[2]} for key, r in CONFIG_RANGES.items()},
+            })
+
+        # AUTO-run resource profiling
+        @self.app.route('/api/resource-profile', methods=['GET'])
+        def api_get_resource_profile():
+            return jsonify({
+                "status": self.resourceProfiler.status(),
+                "runs": self.resourceProfiler.runs(),
+            })
 
         # WiFi Management
         @self.app.route('/api/wifi', methods=['GET'])
@@ -382,6 +414,7 @@ class processDashboard(WorkerProcess):
         self.socketio.start_background_task(self.send_hardware_data_to_frontend)
         self.socketio.start_background_task(self.send_heartbeat)
         self.socketio.start_background_task(self.stream_console_logs)
+        self.socketio.start_background_task(self._finalize_on_stop)
 
     def handle_console_connect(self, auth=None):
         """Replay terminal lines emitted before this browser connected."""
@@ -447,6 +480,7 @@ class processDashboard(WorkerProcess):
         self.wifi = WifiManager(repo_path)
         self.updates = UpdateManager(repo_path)
         self.firmware = FirmwareManager(repo_path)
+        self.resourceProfiler = ResourceProfiler(os.path.join(repo_path, "runtime", "resource_profiles"))
 
         self._setup_websocket_handlers()
         self._setup_rest_routes()
@@ -455,7 +489,11 @@ class processDashboard(WorkerProcess):
         if self.ready_event:
             self.ready_event.set()
 
-        self.socketio.run(self.app, host='0.0.0.0', port=5005, allow_unsafe_werkzeug=True)
+        try:
+            self.socketio.run(self.app, host='0.0.0.0', port=5005, allow_unsafe_werkzeug=True)
+        finally:
+            # a terminal Ctrl+C reaches this process too and ends the server
+            self._finalize_resource_profiler()
 
 
     def subscribe(self):
@@ -508,6 +546,10 @@ class processDashboard(WorkerProcess):
                 self.handle_calibration(dataDict, socketId)
             elif dataName == "GetCurrentSerialConnectionState":
                 self.handle_get_current_serial_connection_state(socketId)
+            elif dataName == "LaneDebug":
+                self.handle_lane_debug(dataDict)
+            elif dataName == "LaneDetectorConfig":
+                self.handle_lane_detector_config(dataDict, socketId)
             else:
                 self.send_message_to_brain(dataName, dataDict)
 
@@ -524,9 +566,36 @@ class processDashboard(WorkerProcess):
         self.heartbeat_received = True
 
 
+    def handle_lane_debug(self, dataDict):
+        """Turn the lane detection overlay on the camera stream on/off."""
+        value = dataDict.get("Value")
+        enabled = value.get("enabled") if isinstance(value, dict) else value
+        enabled = bool(enabled)
+        if enabled and not self.laneDebugEnabled:
+            self.laneDebugTracker.reset()  # do not reuse lines remembered before the pause
+        self.laneDebugEnabled = enabled
+        self.logger.info(f"Lane debug {'enabled' if self.laneDebugEnabled else 'disabled'}")
+
+
+    def handle_lane_detector_config(self, dataDict, socketId):
+        """Update the lane detector config live (dashboard overlay + lane keeping thread).
+
+        Value is a partial config dict, or {"reset": true} to restore the defaults.
+        """
+        value = dataDict.get("Value")
+        if isinstance(value, dict) and value.get("reset"):
+            self.laneDebugCfg = dict(LANE_DEFAULT_CONFIG)
+        else:
+            self.laneDebugCfg = sanitizeConfig(value, self.laneDebugCfg)
+        self.laneDebugTracker.setConfig(self.laneDebugCfg)
+        self.send_message_to_brain("LaneDetectorConfig", {"Value": dict(self.laneDebugCfg)})
+        self.socketio.emit('lane_debug_config', {'value': self.laneDebugCfg}, room=socketId)
+
+
     def handle_driving_mode(self, dataDict):
         """Handle driving mode change."""
         self.stateMachine.request_mode(f"dashboard_{dataDict['Value']}_button")
+        self._sync_resource_profiler()
 
 
     def handle_calibration(self, dataDict, socketId):
@@ -605,8 +674,11 @@ class processDashboard(WorkerProcess):
         except Exception:
             self.cpuCoreUsage = 0
 
+        memoryUsedMb = None
         try:
-            self.memoryUsage = psutil.virtual_memory().percent
+            memory = psutil.virtual_memory()
+            self.memoryUsage = memory.percent
+            memoryUsedMb = (memory.total - memory.available) / (1024 * 1024)
         except Exception:
             self.memoryUsage = 0
             
@@ -616,7 +688,55 @@ class processDashboard(WorkerProcess):
         except Exception:
             self.cpuTemperature = 0
 
+        if self.resourceProfiler is not None:
+            self.resourceProfiler.add_rpi_sample(self.cpuCoreUsage, self.memoryUsage, memoryUsedMb)
+            self._sync_resource_profiler()
+            if self.resourceProfiler.recording:
+                self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
+
         self._spawn_after(1, self.update_hardware_data)
+
+
+    def _sync_resource_profiler(self):
+        """Start a resource run on entering AUTO, finish it on leaving AUTO."""
+        if self.resourceProfiler is None:
+            return
+        try:
+            event, payload = self.resourceProfiler.update_mode(self.stateMachine.get_mode().name)
+            if event == "started":
+                get_logger("Dashboard").info("AUTO: resource profiling started")
+                # make sure the NUCLEO streams heap/stack (accepted only at KL 15/30)
+                self.send_message_to_brain("ToggleResourceMonitor", {"Value": 1})
+                self.socketio.emit('resource_profile_status', {'value': payload})
+            elif event == "finished":
+                get_logger("Dashboard").info(f"AUTO: resource profiling finished ({payload['durationS']:.1f} s)")
+                # stop the heap/stack stream: nothing records it outside AUTO
+                self.send_message_to_brain("ToggleResourceMonitor", {"Value": 0})
+                self.socketio.emit('resource_profile_result', {'value': payload})
+                self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
+        except Exception:
+            self.logger.exception("Resource profiler update failed")
+
+
+    def _finalize_on_stop(self):
+        """Wait for stop(), which runs in the parent process, then save the active run."""
+        self._blocker.wait()
+        self._finalize_resource_profiler()
+
+
+    def _finalize_resource_profiler(self):
+        """Finish a resource run still active at shutdown (mode still AUTO)."""
+        if self.resourceProfiler is None:
+            return
+        try:
+            run = self.resourceProfiler.close()
+            if run is None:
+                return
+            get_logger("Dashboard").info(f"Shutdown: resource profiling finished ({run['durationS']:.1f} s)")
+            # best effort: the serial process is stopping too, and its KL 0 is the fallback
+            self.send_message_to_brain("ToggleResourceMonitor", {"Value": 0})
+        except Exception:
+            self.logger.exception("Resource profiler shutdown failed")
 
 
     def send_heartbeat(self):
@@ -662,6 +782,9 @@ class processDashboard(WorkerProcess):
                 if msg == "SerialConnectionState":
                     self.serialConnected = resp
 
+                if msg == "ResourceMonitor" and isinstance(resp, dict) and self.resourceProfiler is not None:
+                    self.resourceProfiler.add_nucleo_sample(resp.get("heap"), resp.get("stack"))
+
                 self.socketio.emit(msg, {"value": resp})
                 if self.debugging:
                     self.logger.info(f"{msg}: {resp}")
@@ -678,11 +801,30 @@ class processDashboard(WorkerProcess):
                 return  # no new frame since the last emit
             frame, _, _ = result
 
+            if self.laneDebugEnabled:
+                frame = self._drawLaneDebug(frame)
+
             _, encoded = cv2.imencode(".jpg", frame)
             data = base64.b64encode(encoded).decode("utf-8")
             self.socketio.emit("serialCamera", {"value": data})
         except Exception:
             self.logger.exception("Failed to emit the camera frame")
+
+
+    def _drawLaneDebug(self, frame):
+        """Run lane detection with the debug config and draw it on a copy of the frame."""
+        try:
+            lane = self.laneDebugTracker.update(frame, debug=True)
+            frame = drawLaneOverlay(frame.copy(), lane)
+            info = {
+                key: None if lane[key] is None else round(float(lane[key]), 2)
+                for key in ("error", "left", "right", "center", "leftConfidence", "rightConfidence")
+            }
+            info.update({"state": lane["state"], "outside": lane["outside"]})
+            self.socketio.emit("lane_debug_info", {"value": info})
+        except Exception:
+            self.logger.exception("Failed to draw the lane debug overlay")
+        return frame
 
 
     def send_hardware_data_to_frontend(self):

@@ -59,6 +59,13 @@ class LaneKeeping(Enum):
     msgID = 5
     msgType = "int"
 
+################################# From Lane Keeping ##################################
+class LaneState(Enum):
+    Queue = "General"
+    Owner = "threadLaneKeeping"  # BOTH / LEFT_ONLY / RIGHT_ONLY / NONE, "_OUTSIDE" appended when beyond the visible line
+    msgID = 1
+    msgType = "str"
+
 ################################# From Dashboard ##################################
 class SpeedMotor(Enum):
     Queue = "General"
@@ -179,6 +186,12 @@ class RequestSteerLimits(Enum):
     Owner = "Dashboard"
     msgID = 20
     msgType = "bool"
+
+class LaneDetectorConfig(Enum):
+    Queue = "General"
+    Owner = "Dashboard"  # full laneDetector config dict, tuned live from the lane debug panel (not persisted)
+    msgID = 21
+    msgType = "dict"
 
 
 ################################# From Nucleo ##################################

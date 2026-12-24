@@ -65,6 +65,31 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. -->
     </button>
     <app-console [open]="showConsoleModal" (close)="closeConsole()"></app-console>
 
+    <!-- Lane detection debug: overlay on the camera + live DEFAULT_CONFIG sliders -->
+    <button class="lane-debug-toggle" [class.active]="showLaneDebug" (click)="toggleLaneDebug()"
+      aria-label="Toggle lane detection debug" title="Lane detection debug">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M8 6a4 4 0 0 1 8 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        <rect x="7" y="8" width="10" height="12" rx="5" stroke="currentColor" stroke-width="2" />
+        <path d="M12 12v5M3 13h4M17 13h4M4 7l3 2M20 7l-3 2M4 19l3-2M20 19l-3-2" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" />
+      </svg>
+    </button>
+    <app-lane-debug [open]="showLaneDebug" (close)="closeLaneDebug()"></app-lane-debug>
+
+    <!-- AUTO-run resource usage: Pi + NUCLEO peak / average / median -->
+    <button class="resource-profile-toggle" [class.active]="showResourceProfile" (click)="toggleResourceProfile()"
+      aria-label="Toggle AUTO resource usage" title="AUTO resource usage">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M4 20h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        <rect x="5" y="12" width="3" height="5" rx="1" stroke="currentColor" stroke-width="2" />
+        <rect x="10.5" y="7" width="3" height="10" rx="1" stroke="currentColor" stroke-width="2" />
+        <rect x="16" y="4" width="3" height="13" rx="1" stroke="currentColor" stroke-width="2" />
+      </svg>
+      <span *ngIf="resourceProfileUnseen" class="unseen-dot"></span>
+    </button>
+    <app-resource-profile [open]="showResourceProfile" (close)="closeResourceProfile()"></app-resource-profile>
+
     <!-- Settings gear button overlayed in top-right of cluster -->
     <button class="settings-gear" (click)="openSettings()" aria-label="Open settings">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">

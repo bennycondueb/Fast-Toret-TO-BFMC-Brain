@@ -1,0 +1,208 @@
+.resource-drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(380px, 92vw);
+  height: 100dvh;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(45, 54, 58, 0.96);
+  color: rgba(255, 255, 255, 0.9);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+  font-family: "poppins", sans-serif;
+  padding: 12px 14px;
+  box-sizing: border-box;
+}
+
+.resource-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  padding-bottom: 6px;
+}
+
+.resource-header h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 560;
+}
+
+.icon-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.8);
+  border-radius: 6px;
+  cursor: pointer;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.resource-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+  font-weight: bold;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.resource-status.recording {
+  background: rgba(255, 90, 90, 0.18);
+  color: rgb(255, 130, 130);
+}
+
+.rec-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: rgb(255, 90, 90);
+  animation: rec-blink 1s steps(2, start) infinite;
+}
+
+@keyframes rec-blink {
+  to { visibility: hidden; }
+}
+
+.resource-live {
+  display: flex;
+  justify-content: space-between;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.resource-error {
+  color: rgb(255, 120, 120);
+  font-size: 13px;
+}
+
+.resource-body {
+  overflow-y: auto;
+  flex: 1;
+  padding-right: 4px;
+  margin-top: 10px;
+}
+
+.run-meta {
+  font-size: 12px;
+  opacity: 0.75;
+  margin: 0 0 6px;
+}
+
+.resource-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 13px;
+}
+
+.resource-table th,
+.resource-table td {
+  padding: 5px 4px;
+  text-align: right;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.resource-table thead th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.6;
+  font-weight: normal;
+}
+
+.resource-table tbody th {
+  text-align: left;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.resource-table small {
+  opacity: 0.6;
+}
+
+.resource-table tr.nucleo th small:first-child {
+  color: rgb(120, 200, 255);
+  opacity: 0.9;
+}
+
+.resource-table .peak {
+  color: rgb(255, 210, 80);
+  font-weight: bold;
+}
+
+.resource-table .count {
+  opacity: 0.55;
+}
+
+.resource-table .no-samples {
+  text-align: center;
+  opacity: 0.45;
+}
+
+.resource-note {
+  font-size: 11px;
+  opacity: 0.6;
+  margin: 6px 0 0;
+}
+
+.resource-body h4 {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.65;
+}
+
+.run-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 8px;
+  margin-bottom: 3px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  color: inherit;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.run-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.run-item.selected {
+  border-color: rgba(255, 210, 80, 0.6);
+  background: rgba(255, 210, 80, 0.08);
+}
+
+.run-item .peak {
+  color: rgb(255, 210, 80);
+}
