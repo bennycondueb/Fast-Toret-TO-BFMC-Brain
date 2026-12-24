@@ -12,11 +12,13 @@ from src.algorithms.laneKeeping.laneDetector import (
     LaneTracker,
     PID,
     RESULT_KEYS,
+    _expectedHalfWidth,
     detectLane,
     drawLaneOverlay,
     nextSpeed,
     sanitizeConfig,
 )
+from src.algorithms.laneKeeping.threads import threadLaneKeeping as threadLaneKeepingModule
 from src.algorithms.laneKeeping.threads.threadLaneKeeping import threadLaneKeeping
 from src.statemachine.systemMode import SystemMode
 
@@ -24,6 +26,10 @@ HEIGHT, WIDTH = 270, 512
 # a lane is 2 * LANE_HALF_WIDTH_PX = 200 px wide in the band: stripes starting at
 # 151 and 351 have centres 155.5 and 355.5, symmetric around the image centre 255.5
 LEFT, RIGHT = 151, 351
+# the single-line fallback uses the half width scaled to the band's evaluation row
+HALF_WIDTH_AT_BAND = _expectedHalfWidth(
+    DEFAULT_CONFIG["SCAN_Y"] + (DEFAULT_CONFIG["SCAN_HEIGHT"] - 1) / 2.0, DEFAULT_CONFIG
+)
 
 
 def _frame(*stripes, width=10):
@@ -55,13 +61,13 @@ def test_lane_shifted_left_gives_negative_error():
 def test_right_line_only_uses_half_width():
     lane = detectLane(_frame(RIGHT))
     assert lane["left"] is None
-    assert lane["center"] == pytest.approx(355.5 - DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
+    assert lane["center"] == pytest.approx(355.5 - HALF_WIDTH_AT_BAND, abs=0.5)
 
 
 def test_left_line_only_uses_half_width():
     lane = detectLane(_frame(LEFT))
     assert lane["right"] is None
-    assert lane["center"] == pytest.approx(155.5 + DEFAULT_CONFIG["LANE_HALF_WIDTH_PX"], abs=0.5)
+    assert lane["center"] == pytest.approx(155.5 + HALF_WIDTH_AT_BAND, abs=0.5)
 
 
 def test_no_lines_returns_none():
@@ -154,6 +160,13 @@ def test_sanitize_config_keeps_kernel_odd_and_sign_unit():
     cfg = sanitizeConfig({"MAX_LINE_WIDTH_PX": 30, "STEER_SIGN": -0.3})
     assert cfg["MAX_LINE_WIDTH_PX"] % 2 == 1
     assert cfg["STEER_SIGN"] == -1
+
+
+def test_sanitize_config_keeps_speed_min_below_base_speed():
+    cfg = sanitizeConfig({"SPEED_MIN": 500, "BASE_SPEED": 0})
+    assert cfg["SPEED_MIN"] <= cfg["BASE_SPEED"] == 0
+    assert nextSpeed(300, 0.0, cfg) == 0
+    assert nextSpeed(300, 999.0, cfg) == 0
 
 
 def test_sanitize_config_merges_onto_base():
@@ -461,3 +474,62 @@ def test_thread_recovers_at_low_speed_with_one_line():
     assert all(int(v) <= DEFAULT_CONFIG["RECOVERY_SPEED"] for v in thread.speedSender.sent)
     assert int(thread.steerSender.sent[-1]) < 0
     assert thread.laneStateSender.sent == ["RIGHT_ONLY_OUTSIDE"]
+
+
+def _activeThread(notification=None):
+    """Active lane keeping thread with fake I/O; the camera announces `notification`."""
+    queues = {name: queue.Queue() for name in ("Critical", "Warning", "General", "Config")}
+    thread = threadLaneKeeping(queues)
+    thread.frameReader = _FakeFrameReader()
+    thread.cameraSubscriber = type("Sub", (), {"receive": lambda self: notification})()
+    thread.speedSender, thread.steerSender = _RecordingSender(), _RecordingSender()
+    thread.laneStateSender, thread.laneKeepingSender = _RecordingSender(), _RecordingSender()
+    thread.active = True
+    return thread
+
+
+def test_thread_stops_when_the_frame_stream_goes_stale():
+    now = [100.0]
+    thread = _activeThread({"seq": 1})
+    thread.clock = lambda: now[0]
+    thread._resetControl()
+    thread.tracker.update = lambda frame: {
+        "center": 255.5, "left": 155.5, "right": 355.5, "error": 0.0, "state": "BOTH",
+        "outside": None, "leftConfidence": 0.9, "rightConfidence": 0.9,
+    }
+    thread.thread_work()
+    assert int(thread.speedSender.sent[-1]) > 0
+
+    # the camera stops announcing frames
+    thread.cameraSubscriber = type("Sub", (), {"receive": lambda self: None})()
+    now[0] += threadLaneKeepingModule.FRAME_TIMEOUT_S / 2
+    thread.thread_work()
+    assert int(thread.speedSender.sent[-1]) > 0  # still within the timeout
+    now[0] += threadLaneKeepingModule.FRAME_TIMEOUT_S
+    thread.thread_work()
+    thread.thread_work()
+    assert thread.speedSender.sent[-1] == "0"
+    assert thread.speedSender.sent.count("0") == 1  # sent once, not every iteration
+    assert thread.laneStateSender.sent[-1] == "NONE"
+
+
+def test_thread_stops_when_frames_cannot_be_read():
+    now = [100.0]
+    thread = _activeThread({"seq": 1})
+    thread.clock = lambda: now[0]
+    thread._resetControl()
+    thread.frameReader = type("Reader", (), {"read": lambda self, n: None, "close": lambda self: None})()
+    now[0] += 2 * threadLaneKeepingModule.FRAME_TIMEOUT_S
+    thread.thread_work()
+    assert thread.speedSender.sent == ["0"]
+
+
+def test_thread_stops_when_max_missed_frames_is_lowered_live():
+    thread = _activeThread({"seq": 1})
+    thread.tracker.update = lambda frame: None
+    for _ in range(5):
+        thread.thread_work()
+    assert thread.speedSender.sent == []
+    thread.cfg["MAX_MISSED_FRAMES"] = 3  # already 5 missed: >= still stops
+    thread.thread_work()
+    assert thread.speedSender.sent == ["0"]
