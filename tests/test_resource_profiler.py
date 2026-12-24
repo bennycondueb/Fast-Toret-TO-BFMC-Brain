@@ -108,3 +108,26 @@ def test_runs_in_the_same_second_get_distinct_ids(tmp_path, clock):
         ids.append(p.update_mode("MANUAL")[1]["id"])
     assert ids[0] != ids[1]
     assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_close_during_auto_saves_the_run_once(profiler, clock, tmp_path):
+    profiler.update_mode("AUTO")
+    clock.t += 4
+    profiler.add_rpi_sample(20, 50, 1024)
+
+    run = profiler.close()
+    assert run["endMode"] == "SHUTDOWN" and run["durationS"] == 4
+    assert profiler.close() is None
+    # the shared mode is still AUTO during shutdown: no new run may start
+    assert profiler.update_mode("AUTO") == (None, None)
+    assert not profiler.recording
+
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1
+    assert json.loads(files[0].read_text())["endMode"] == "SHUTDOWN"
+
+
+def test_close_when_idle_saves_nothing(profiler, tmp_path):
+    profiler.update_mode("MANUAL")
+    assert profiler.close() is None
+    assert list(tmp_path.glob("*.json")) == []

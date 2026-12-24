@@ -1,6 +1,7 @@
 """Regression tests for the dashboard's terminal-output stream."""
 
 import ast
+import logging
 import queue
 from collections import deque
 from pathlib import Path
@@ -8,14 +9,13 @@ from threading import Lock
 from types import SimpleNamespace
 
 
-def load_console_methods():
+def load_console_methods(wanted=("stream_console_logs", "handle_console_connect")):
     dashboard_path = Path(__file__).parents[1] / "src" / "dashboard" / "processDashboard.py"
     tree = ast.parse(dashboard_path.read_text(encoding="utf-8"))
     process_class = next(
         node for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name == "processDashboard"
     )
-    wanted = {"stream_console_logs", "handle_console_connect"}
     methods = [
         node for node in process_class.body
         if isinstance(node, ast.FunctionDef) and node.name in wanted
@@ -23,6 +23,7 @@ def load_console_methods():
     namespace = {
         "queue": queue,
         "request": SimpleNamespace(sid=None),
+        "get_logger": logging.getLogger,
     }
     exec(compile(ast.Module(body=methods, type_ignores=[]), dashboard_path, "exec"), namespace)
     return namespace
@@ -110,3 +111,20 @@ def test_thread_only_console_state_is_created_after_process_spawn():
 
     assert "console_history_lock" not in assigned_attributes(methods["__init__"])
     assert "console_history_lock" in assigned_attributes(methods["run"])
+
+
+def test_shutdown_disables_the_resource_monitor_once_and_only_after_a_run():
+    finalize = load_console_methods({"_finalize_resource_profiler"})["_finalize_resource_profiler"]
+    pending = [{"durationS": 3.0}, None]
+    sent = []
+    dashboard = SimpleNamespace(
+        resourceProfiler=SimpleNamespace(close=lambda: pending.pop(0)),
+        send_message_to_brain=lambda name, data: sent.append((name, data)),
+        logger=logging.getLogger("test"),
+    )
+
+    finalize(dashboard)
+    finalize(dashboard)  # both shutdown paths may run; the second has no run
+
+    assert pending == []
+    assert sent == [("ToggleResourceMonitor", {"Value": 0})]

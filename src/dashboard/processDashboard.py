@@ -414,6 +414,7 @@ class processDashboard(WorkerProcess):
         self.socketio.start_background_task(self.send_hardware_data_to_frontend)
         self.socketio.start_background_task(self.send_heartbeat)
         self.socketio.start_background_task(self.stream_console_logs)
+        self.socketio.start_background_task(self._finalize_on_stop)
 
     def handle_console_connect(self, auth=None):
         """Replay terminal lines emitted before this browser connected."""
@@ -488,7 +489,11 @@ class processDashboard(WorkerProcess):
         if self.ready_event:
             self.ready_event.set()
 
-        self.socketio.run(self.app, host='0.0.0.0', port=5005, allow_unsafe_werkzeug=True)
+        try:
+            self.socketio.run(self.app, host='0.0.0.0', port=5005, allow_unsafe_werkzeug=True)
+        finally:
+            # a terminal Ctrl+C reaches this process too and ends the server
+            self._finalize_resource_profiler()
 
 
     def subscribe(self):
@@ -711,6 +716,27 @@ class processDashboard(WorkerProcess):
                 self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
         except Exception:
             self.logger.exception("Resource profiler update failed")
+
+
+    def _finalize_on_stop(self):
+        """Wait for stop(), which runs in the parent process, then save the active run."""
+        self._blocker.wait()
+        self._finalize_resource_profiler()
+
+
+    def _finalize_resource_profiler(self):
+        """Finish a resource run still active at shutdown (mode still AUTO)."""
+        if self.resourceProfiler is None:
+            return
+        try:
+            run = self.resourceProfiler.close()
+            if run is None:
+                return
+            get_logger("Dashboard").info(f"Shutdown: resource profiling finished ({run['durationS']:.1f} s)")
+            # best effort: the serial process is stopping too, and its KL 0 is the fallback
+            self.send_message_to_brain("ToggleResourceMonitor", {"Value": 0})
+        except Exception:
+            self.logger.exception("Resource profiler shutdown failed")
 
 
     def send_heartbeat(self):

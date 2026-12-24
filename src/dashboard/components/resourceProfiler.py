@@ -42,6 +42,7 @@ class ResourceProfiler:
         self._lock = threading.Lock()
         self._mode = None
         self._recording = False
+        self._closed = False
         self._startedAt = None
         self._samples = {name: [] for name in METRICS}
         self._live = {name: None for name in METRICS}
@@ -64,6 +65,8 @@ class ResourceProfiler:
     def update_mode(self, mode_name):
         """Feed the current mode. Returns ("started"|"finished"|None, payload)."""
         with self._lock:
+            if self._closed:
+                return None, None
             previous, self._mode = self._mode, mode_name
             if mode_name == previous:
                 return None, None
@@ -74,6 +77,16 @@ class ResourceProfiler:
                 run = self._finish(mode_name)
                 return "finished", run
             return None, None
+
+    def close(self, end_mode="SHUTDOWN"):
+        """Finish and save the active run, if any, and return it.
+
+        No run can start afterwards: the shared mode may still be AUTO while the
+        application shuts down. Safe to call more than once.
+        """
+        with self._lock:
+            self._closed = True
+            return self._finish(end_mode) if self._recording else None
 
     def _start(self):
         self._recording = True
