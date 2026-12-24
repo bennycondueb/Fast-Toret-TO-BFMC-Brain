@@ -1,3 +1,5 @@
+import time
+
 from src.templates.threadwithstop import ThreadWithStop
 from src.utils.messages.allMessages import (
     serialCamera,
@@ -14,6 +16,10 @@ from src.utils.sharedFrameBuffer import NotifiedFrameReader
 from src.statemachine.systemMode import SystemMode
 from src.utils.logConfig import get_logger
 from src.algorithms.laneKeeping.laneDetector import DEFAULT_CONFIG, PID, LaneTracker, nextSpeed, sanitizeConfig
+
+
+# stop the car when no new frame was processed for this long while active
+FRAME_TIMEOUT_S = 0.5
 
 
 def _clampSpeed(speed, cfg):
@@ -51,7 +57,10 @@ class threadLaneKeeping(ThreadWithStop):
         self.active = False
         self.speed = self.cfg["SPEED_MIN"]
         self.missedFrames = 0
+        self.clock = time.monotonic  # injectable for tests
         self.lastTimestamp = None
+        self.lastFrameTime = self.clock()
+        self.halted = False
         self.lastSent = {"speed": None, "steer": None}
         self.laneState = None
         self._init_subscribers()
@@ -120,7 +129,29 @@ class threadLaneKeeping(ThreadWithStop):
         self.speed = self.cfg["SPEED_MIN"]
         self.missedFrames = 0
         self.lastTimestamp = None
+        self.lastFrameTime = self.clock()
+        self.halted = False
         self.lastSent = {"speed": None, "steer": None}
+
+    def _haltForLoss(self, reason):
+        """Stop the car once after the lane or the frame stream was lost.
+
+        Control resumes from SPEED_MIN when lanes or frames come back.
+        """
+        self._setLaneState("NONE")
+        if self.halted:
+            return
+        self.logger.warning(f"{reason}, stopping")
+        self._send("speed", 0)
+        self.pid.reset()
+        self.tracker.reset()
+        self.speed = self.cfg["SPEED_MIN"]
+        self.lastTimestamp = None
+        self.halted = True
+
+    def _checkStaleStream(self):
+        if self.clock() - self.lastFrameTime > FRAME_TIMEOUT_S:
+            self._haltForLoss(f"No camera frame for more than {FRAME_TIMEOUT_S} s")
 
     # ================================ RUN ================================================
     def run(self):
@@ -149,26 +180,24 @@ class threadLaneKeeping(ThreadWithStop):
         self._applyConfigUpdate()
         # always drain the notifications, so the gateway's pipe never fills up
         notification = self.cameraSubscriber.receive()
-        if not self.active or notification is None:
+        if not self.active:
             return
-        result = self.frameReader.read(notification)
+        result = None if notification is None else self.frameReader.read(notification)
         if result is None:
+            self._checkStaleStream()
             return
         frame, timestamp, _ = result
+        self.lastFrameTime = self.clock()
 
         lane = self.tracker.update(frame)
         if lane is None:
             self._setLaneState("NONE")
             self.missedFrames += 1
-            if self.missedFrames == self.cfg["MAX_MISSED_FRAMES"]:
-                self.logger.warning("Lane lost, stopping")
-                self._send("speed", 0)
-                self.pid.reset()
-                self.tracker.reset()
-                self.speed = self.cfg["SPEED_MIN"]
-                self.lastTimestamp = None
+            if self.missedFrames >= self.cfg["MAX_MISSED_FRAMES"]:
+                self._haltForLoss("Lane lost")
             return
         self.missedFrames = 0
+        self.halted = False
 
         dt = 0.05 if self.lastTimestamp is None else timestamp - self.lastTimestamp
         self.lastTimestamp = timestamp
