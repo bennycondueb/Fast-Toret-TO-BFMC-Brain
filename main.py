@@ -70,8 +70,6 @@ from src.utils.logConfig import get_logger
 # ------ New component imports starts here ------#
 from src.algorithms.laneKeeping.processLaneKeeping import processLaneKeeping
 
-from src.algorithms.controller.processcontroller import processcontroller
-
 # ------ New component imports ends here ------#
 
 # ===================================== SHUTDOWN PROCESS ====================================
@@ -179,13 +177,9 @@ if __name__ == "__main__":
 
     # ------ New component initialize starts here ------#
     laneKeeping_ready = Event()
-    processLaneKeeping = processLaneKeeping(queueList, laneKeeping_ready, debugging=False)
-    allProcesses.append(processLaneKeeping)
+    laneKeepingProcess = processLaneKeeping(queueList, laneKeeping_ready, debugging=False)
+    allProcesses.append(laneKeepingProcess)
     allEvents.append(laneKeeping_ready)
-
-    controller_ready = Event()
-    processcontroller = processcontroller(queueList, controller_ready, debugging = False)
-    allProcesses.insert(0, processcontroller)
 
     # ------ New component initialize ends here ------#
 
