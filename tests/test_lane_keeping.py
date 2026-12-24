@@ -529,11 +529,12 @@ def test_thread_stops_when_the_frame_stream_goes_stale():
     thread.clock = lambda: now[0]
     thread._resetControl()
     thread.tracker.update = lambda frame: {
-        "center": 255.5, "left": 155.5, "right": 355.5, "error": 0.0, "state": "BOTH",
+        "center": 305.5, "left": 205.5, "right": 405.5, "error": 50.0, "state": "BOTH",
         "outside": None, "leftConfidence": 0.9, "rightConfidence": 0.9,
     }
     thread.thread_work()
     assert int(thread.speedSender.sent[-1]) > 0
+    assert int(thread.steerSender.sent[-1]) != 0
 
     # the camera stops announcing frames
     thread.cameraSubscriber = type("Sub", (), {"receive": lambda self: None})()
@@ -545,6 +546,8 @@ def test_thread_stops_when_the_frame_stream_goes_stale():
     thread.thread_work()
     assert thread.speedSender.sent[-1] == "0"
     assert thread.speedSender.sent.count("0") == 1  # sent once, not every iteration
+    assert thread.steerSender.sent[-1] == "0"  # wheels centred, not left in the turn
+    assert thread.steerSender.sent.count("0") == 1
     assert thread.laneStateSender.sent[-1] == "NONE"
 
 
@@ -557,6 +560,7 @@ def test_thread_stops_when_frames_cannot_be_read():
     now[0] += 2 * threadLaneKeepingModule.FRAME_TIMEOUT_S
     thread.thread_work()
     assert thread.speedSender.sent == ["0"]
+    assert thread.steerSender.sent == ["0"]
 
 
 def test_thread_stops_when_max_missed_frames_is_lowered_live():
@@ -568,3 +572,4 @@ def test_thread_stops_when_max_missed_frames_is_lowered_live():
     thread.cfg["MAX_MISSED_FRAMES"] = 3  # already 5 missed: >= still stops
     thread.thread_work()
     assert thread.speedSender.sent == ["0"]
+    assert thread.steerSender.sent == ["0"]

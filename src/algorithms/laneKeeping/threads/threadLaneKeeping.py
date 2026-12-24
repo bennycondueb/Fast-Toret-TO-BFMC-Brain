@@ -134,7 +134,7 @@ class threadLaneKeeping(ThreadWithStop):
         self.lastSent = {"speed": None, "steer": None}
 
     def _haltForLoss(self, reason):
-        """Stop the car once after the lane or the frame stream was lost.
+        """Stop the car and centre the wheels once after the lane or the frame stream was lost.
 
         Control resumes from SPEED_MIN when lanes or frames come back.
         """
@@ -142,7 +142,7 @@ class threadLaneKeeping(ThreadWithStop):
         if self.halted:
             return
         self.logger.warning(f"{reason}, stopping")
-        self._send("speed", 0)
+        self._stopCar()
         self.pid.reset()
         self.tracker.reset()
         self.speed = self.cfg["SPEED_MIN"]
