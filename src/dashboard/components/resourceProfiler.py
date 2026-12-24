@@ -13,6 +13,7 @@ import os
 import statistics
 import threading
 import time
+import uuid
 from datetime import datetime
 
 from src.utils.logConfig import get_logger
@@ -84,7 +85,8 @@ class ResourceProfiler:
         endedAt = self.clock()
         self._recording = False
         run = {
-            "id": datetime.fromtimestamp(self._startedAt).strftime("%Y-%m-%d_%H-%M-%S"),
+            # random suffix: two runs started in the same second must not share an id/file
+            "id": datetime.fromtimestamp(self._startedAt).strftime("%Y-%m-%d_%H-%M-%S") + f"_{uuid.uuid4().hex[:6]}",
             "startedAt": self._startedAt,
             "endedAt": endedAt,
             "durationS": max(0.0, endedAt - self._startedAt),

@@ -97,3 +97,14 @@ def test_save_failure_does_not_raise(tmp_path, clock):
     p.update_mode("AUTO")
     event, _ = p.update_mode("MANUAL")
     assert event == "finished" and len(p.runs()) == 1
+
+
+def test_runs_in_the_same_second_get_distinct_ids(tmp_path, clock):
+    p = ResourceProfiler(str(tmp_path), clock=clock)
+    ids = []
+    for _ in range(2):
+        p.update_mode("AUTO")
+        clock.t += 0.1
+        ids.append(p.update_mode("MANUAL")[1]["id"])
+    assert ids[0] != ids[1]
+    assert len(list(tmp_path.glob("*.json"))) == 2

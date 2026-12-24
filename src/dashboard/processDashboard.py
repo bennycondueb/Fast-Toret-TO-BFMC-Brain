@@ -705,6 +705,8 @@ class processDashboard(WorkerProcess):
                 self.socketio.emit('resource_profile_status', {'value': payload})
             elif event == "finished":
                 get_logger("Dashboard").info(f"AUTO: resource profiling finished ({payload['durationS']:.1f} s)")
+                # stop the heap/stack stream: nothing records it outside AUTO
+                self.send_message_to_brain("ToggleResourceMonitor", {"Value": 0})
                 self.socketio.emit('resource_profile_result', {'value': payload})
                 self.socketio.emit('resource_profile_status', {'value': self.resourceProfiler.status()})
         except Exception:
