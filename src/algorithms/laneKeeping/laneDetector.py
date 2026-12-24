@@ -121,6 +121,8 @@ def sanitizeConfig(updates, base=DEFAULT_CONFIG):
         if key == "MAX_LINE_WIDTH_PX" and value % 2 == 0:
             value += 1  # the top-hat kernel must be odd
         cfg[key] = value
+    # BASE_SPEED caps the speed ramp: never let SPEED_MIN exceed it
+    cfg["SPEED_MIN"] = min(cfg["SPEED_MIN"], cfg["BASE_SPEED"])
     return cfg
 
 
